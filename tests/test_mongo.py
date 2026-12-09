@@ -4,6 +4,8 @@ import os
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 from uuid import uuid4
 
 from pymongo import MongoClient
@@ -79,3 +81,51 @@ class MongoWorkflowTests(unittest.TestCase):
         self.assertFalse(self.store.finish(original, "falhou", 0.25))
         self.assertTrue(self.store.finish(replacement, "concluida", 0.29))
         self.assertEqual(self.store.get(ticket["id"])["status"], "concluida")
+
+    def test_scheduled_retries_dlq_redrive_and_old_lease(self):
+        # O relógio do Store progride sem sleeps. A seleção e as transições
+        # abaixo são executadas pelo servidor MongoDB.
+        now = datetime.now(timezone.utc)
+        with patch("filalab.storage._now", side_effect=lambda: now), patch.dict(
+                "filalab.worker.PROFILES", {"normal": (0, "concluida"), "falha": (0, "falhou")}):
+            transient = self.create(scenario="transitoria")
+            permanent = self.create(scenario="permanente")
+            for delay in (2, 4):
+                self.assertTrue(self.worker.run_once())
+                self.assertTrue(self.worker.run_once())
+                self.assertFalse(self.worker.run_once())
+                for ticket in (transient, permanent):
+                    state = self.store.get(ticket["id"])
+                    self.assertEqual(state["status"], "na_fila")
+                    self.assertEqual(state["history"][-1]["reason"], "retry_agendado")
+                    self.assertEqual(state["next_attempt_at"], state["history"][-1]["next_attempt_at"])
+                now += timedelta(seconds=delay - 1)
+                self.assertFalse(self.worker.run_once())
+                now += timedelta(seconds=1)
+
+            self.assertTrue(self.worker.run_once())
+            self.assertTrue(self.worker.run_once())
+            self.assertFalse(self.worker.run_once())
+            done, dead = (self.store.get(ticket["id"]) for ticket in (transient, permanent))
+            self.assertEqual(done["status"], "concluida")
+            self.assertEqual(dead["status"], "dlq")
+            self.assertEqual(dead["cycle_attempt"], 3)
+            self.assertEqual([k["attempt"] for k in dead["history"] if k["status"] == "falhou"], [1, 2, 3])
+            self.assertEqual({entry["request_id"] for entry in dead["history"]}, {permanent["request_id"]})
+            self.assertIsNone(dead["next_attempt_at"])
+            self.assertEqual(self.store.list_recent("dlq")[0]["id"], dead["id"])
+
+            manual_request = str(uuid4())
+            outstanding = self.store.retry(dead["id"], manual_request)
+            self.assertEqual((outstanding["attempt"], outstanding["cycle_attempt"]), (4, 1))
+            self.assertEqual(self.store.list_recent("dlq"), [])
+            stale = self.store.claim()
+            self.store.release(stale)
+            replacement = self.store.claim()
+            self.assertFalse(self.store.finish(stale, "falhou", 0.01))
+            self.assertTrue(self.store.finish(replacement, "falhou", 0.02))
+            state = self.store.get(dead["id"])
+            self.assertEqual((state["attempt"], state["cycle_attempt"], state["status"]), (5, 2, "na_fila"))
+            self.assertEqual(state["history"][-1]["next_attempt_at"], state["next_attempt_at"])
+            self.assertEqual({entry["request_id"] for entry in state["history"] if entry["attempt"] >= 4},
+                             {manual_request})

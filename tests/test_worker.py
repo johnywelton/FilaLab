@@ -56,3 +56,18 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(failure.kwargs, {"dependency": "mongodb", "reason": "connection_lost",
                                           "error_type": "AutoReconnect"})
         self.assertEqual(recovery.kwargs, {"dependency": "mongodb"})
+
+    def test_transient_and_permanent_retry_profiles_honor_manual_cycles(self):
+        store = Mock()
+        worker = Worker(store, Mock())
+        with patch.dict(PROFILES, {"falha": (0, "falhou"), "normal": (0, "concluida")}):
+            for scenario, cycle, expected in (("transitoria", 1, "falhou"),
+                                              ("transitoria", 2, "falhou"),
+                                              ("transitoria", 3, "concluida"),
+                                              ("permanente", 3, "falhou"),
+                                              ("permanente", 1, "falhou")):
+                with self.subTest(scenario=scenario, cycle=cycle):
+                    job = {"scenario": scenario, "cycle_attempt": cycle, "attempt": 3 + cycle}
+                    store.claim.return_value = job
+                    self.assertTrue(worker.run_once())
+                    self.assertEqual(store.finish.call_args.args[:2], (job, expected))

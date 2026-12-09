@@ -47,6 +47,26 @@ Em um `http.request` com `status_code=503`, procure `dependency=mongodb` e o `re
 
 Esses tempos representam trabalho simulado. O tempo de espera em fila é medido separadamente. Uma falha de negócio ocorre depois que a API aceitou a solicitação. Já uma falha de acesso ao banco durante um pedido HTTP pode produzir 503. Essa distinção permite criar dois alertas com diagnósticos diferentes.
 
+## Roteiro de estudo na aba Laboratório
+
+1. **Incidente com prazo.** Escolha a pausa do worker por 30 segundos e inicie um lote de seis solicitações normais. A API aceita novos protocolos e a fila cresce. Observe o contador até os workers voltarem a reservar itens. Os trabalhos que já estavam em execução podem terminar durante a pausa. Experimente depois o incidente de consultas lentas por 60 segundos. O FilaLab acrescenta 2 segundos às leituras de resumo, lista e detalhe. Você pode encerrar qualquer incidente ativo antes do prazo.
+2. **SLO de conclusão.** Observe a meta de 95% das solicitações normais concluídas em até 10 segundos desde a criação. O painel considera cinco minutos de chegadas, encerrados há 10 segundos. Assim, um protocolo que segue na fila depois do prazo já aparece como perda. Sem solicitações elegíveis, a tela indica que ainda não há amostra. No laboratório com Prometheus, acompanhe o alerta `FilaLabSLOConclusao`: ele dispara após um minuto abaixo da meta. No Grafana, compare o percentual com o volume avaliado.
+3. **Retentativas e DLQ.** Crie uma solicitação **Falha transitória**. Abra o protocolo e acompanhe as duas falhas, os prazos de 2 e 4 segundos e a conclusão na terceira tentativa. Repita com **Falha permanente** e abra **Na DLQ**. Após três falhas o item aguarda revisão. Reenviar pela interface inicia outro ciclo de três tentativas no mesmo protocolo e conserva o histórico. O perfil permanente continuará falhando enquanto você usar esse cenário.
+4. **Rastreamento distribuído.** Com o exportador configurado, abra um protocolo novo e siga o link do Jaeger. Compare os spans do POST, do acesso ao MongoDB, da espera (`queue.wait`) e da execução (`worker.process`). No perfil transitório haverá esperas e execuções sucessivas no mesmo trace. Compare esse trace com um protocolo normal. O identificador também permite correlacionar logs de requisições e execuções que têm um span ativo.
+
+### Conectar o rastreamento
+
+Na stack Kubernetes, o instalador configura o envio por OTLP/HTTP ao Jaeger e imprime o port-forward da interface na porta 16686. Mantenha o port-forward do painel e o do Jaeger abertos em terminais distintos. O Jaeger de referência usa armazenamento em memória para o exercício.
+
+Para testar com contêineres separados, use a rede Docker do laboratório. O exemplo supõe uma rede chamada `filalab-net` e disponibiliza a interface em `http://localhost:16686`.
+
+```bash
+docker run -d --name jaeger --network filalab-net \
+  -p 127.0.0.1:16686:16686 cr.jaegertracing.io/jaegertracing/jaeger:2.13.0
+```
+
+Inclua no `docker run` **da aplicação** as variáveis `-e OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://jaeger:4318/v1/traces` e `-e FILALAB_TRACE_VIEWER_URL=http://localhost:16686`. O primeiro endereço é resolvido pelo backend na rede dos contêineres. O segundo é aberto pelo navegador. Para rodar a aplicação diretamente no host, publique também `127.0.0.1:4318:4318` ao criar o Jaeger e use `http://127.0.0.1:4318/v1/traces` como endpoint OTLP. A exportação é opcional. Protocolos antigos continuam consultáveis pelo histórico e passam a mostrar um link somente quando houver um contexto de trace válido e uma interface configurada.
+
 ## Tráfego por mais tempo
 
 Para comparar janelas no Prometheus, mantenha a aplicação em execução e gere dez minutos de tráfego em outro terminal.

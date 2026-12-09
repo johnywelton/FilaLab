@@ -21,36 +21,42 @@ from pymongo.errors import (
     ServerSelectionTimeoutError, WaitQueueTimeoutError,
 )
 
+from .tracing import Tracing
+
 
 CATEGORIES = ("acesso", "cadastro", "faturamento")
-SCENARIOS = ("normal", "lento", "falha")
+SCENARIOS = ("normal", "lento", "falha", "transitoria", "permanente")
 OUTCOMES = ("concluida", "falhou")
 OPERATIONS = {
     "ensure_indexes", "ping", "create", "get", "retry", "list_recent",
     "summary", "queue_snapshot", "claim", "recover", "finish", "release",
+    "slo_snapshot", "incident_status", "incident_start", "incident_cancel",
 }
 METHODS = {"GET", "POST", "HEAD", "OPTIONS", "PUT", "PATCH", "DELETE"}
 ROUTES = {
     "/", "/health/live", "/health/ready", "/metrics", "/api/resumo",
     "/api/solicitacoes", "/api/solicitacoes/<ticket_id>",
     "/api/solicitacoes/<ticket_id>/reprocessar", "/static/<path:filename>",
+    "/api/laboratorio/incidente", "/api/laboratorio/incidente/<incident_id>", "/api/laboratorio/slo",
 }
 EVENTS = {
     "http.request", "app.started", "app.stopping", "app.error",
     "mongodb.unavailable", "mongodb.ready", "ticket.created", "ticket.retried",
     "ticket.claimed", "ticket.recovered", "ticket.completed", "ticket.failed",
     "worker.mongo_unavailable", "worker.mongo_recovered", "worker.lease_lost",
-    "worker.internal_error",
+    "worker.internal_error", "ticket.retry_scheduled", "ticket.dead_lettered",
+    "lab.incident.started", "lab.incident.cancelled", "slo.sample_failed",
 }
 LEVELS = {"debug": 7, "info": 6, "warning": 4, "error": 3, "critical": 2}
 FIELD_ENUMS = {
     "category": CATEGORIES, "scenario": SCENARIOS,
-    "status": ("na_fila", "em_processamento", *OUTCOMES),
+    "status": ("na_fila", "em_processamento", "dlq", *OUTCOMES),
     "outcome": (*OUTCOMES, "success", "error"),
     "method": METHODS, "route": ROUTES, "operation": OPERATIONS,
     "dependency": {"mongodb"}, "failure_source": {"monitor", "request"},
+    "incident_kind": {"mongo_lento", "worker_pausado"},
 }
-FIELD_CODES = {"request_id", "ticket_id", "worker_id", "reason", "code", "error_type"}
+FIELD_CODES = {"request_id", "ticket_id", "worker_id", "reason", "code", "error_type", "incident_id"}
 TOKEN = re.compile(r"[A-Za-z0-9_.-]{1,100}\Z")
 LATENCY_BUCKETS = (.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30)
 
@@ -155,7 +161,7 @@ def _log_fields(fields):
             clean[name] = _bounded(value, FIELD_ENUMS[name])
         elif name in FIELD_CODES and isinstance(value, str) and TOKEN.fullmatch(value):
             clean[name] = value
-        elif name in {"attempt", "status_code"} and type(value) is int:
+        elif name in {"attempt", "status_code", "duration_seconds", "retry_delay_seconds"} and type(value) is int:
             clean[name] = value
         elif name in {"duration_ms", "elapsed_ms"} and type(value) in (int, float):
             if math.isfinite(value) and value >= 0:
@@ -240,6 +246,7 @@ class _GelfSender:
 
 class Telemetry:
     def __init__(self):
+        self.tracing = Tracing()
         self.registry = CollectorRegistry()
         register = {"registry": self.registry}
         ProcessCollector(namespace="filalab", **register)
@@ -272,6 +279,10 @@ class Telemetry:
             **register,
         )
         self.queue_snapshot(float("nan"), float("nan"))
+        self.slo_ratio = Gauge("filalab_slo_attainment_ratio", "Fraction of eligible normal tickets completed within 10 seconds.", **register)
+        self.slo_eligible = Gauge("filalab_slo_eligible_tickets", "Normal tickets in the matured five-minute cohort.", **register)
+        self.slo_good = Gauge("filalab_slo_good_tickets", "Eligible tickets completed on time.", **register)
+        self.observe_slo(None)
         self.new_tickets = Counter(
             "filalab_tickets_created_total", "New tickets persisted by this process.",
             ["category", "scenario"], **register,
@@ -329,7 +340,8 @@ class Telemetry:
         operation = _bounded(operation, OPERATIONS)
         start = time.perf_counter()
         try:
-            yield
+            with self.tracing.database(operation):
+                yield
         except Exception:
             self.db_requests.labels(operation, "error").inc()
             raise
@@ -344,6 +356,14 @@ class Telemetry:
     def queue_snapshot(self, waiting_count, oldest_wait_seconds):
         self.waiting.set(waiting_count)
         self.oldest_wait.set(oldest_wait_seconds)
+
+    def observe_slo(self, sample):
+        # Um único amostrador publica uma nova fotografia por vez. A API somente lê.
+        self.latest_slo = sample
+        missing = float("nan")
+        self.slo_ratio.set(sample["ratio"] if sample and sample["ratio"] is not None else missing)
+        self.slo_good.set(sample["good"] if sample else missing)
+        self.slo_eligible.set(sample["eligible"] if sample else missing)
 
     def created(self, category, scenario):
         self.new_tickets.labels(_bounded(category, CATEGORIES), _bounded(scenario, SCENARIOS)).inc()
@@ -366,6 +386,9 @@ class Telemetry:
             **_log_fields(fields),
         }
         _describe_event(record)
+        trace_id = self.tracing.current_trace_id()
+        if trace_id:
+            record["trace_id"] = trace_id
         with self._output_lock:
             try:
                 print(json.dumps(record, ensure_ascii=False, separators=(",", ":")), file=sys.stdout, flush=True)
@@ -381,3 +404,4 @@ class Telemetry:
     def close(self):
         if self._gelf is not None:
             self._gelf.close()
+        self.tracing.close()

@@ -79,6 +79,7 @@ class Runtime:
     def _monitor(self):
         last_up = None
         outage_start = None
+        slo_failed = False
         while not self.draining.is_set():
             failure = self._check_mongodb()
             if self.draining.is_set():
@@ -105,6 +106,20 @@ class Runtime:
                     fields["elapsed_ms"] = (monotonic() - outage_start) * 1000
                     outage_start = None
                 self.telemetry.event("info", "mongodb.ready", **fields)
+            if up:
+                # Uma falha de medição do SLO não deve bloquear a API da fila.
+                try:
+                    self.telemetry.observe_slo(self.store.slo_snapshot())
+                    slo_failed = False
+                except PyMongoError as exc:
+                    self.telemetry.observe_slo(None)
+                    if not slo_failed:
+                        self.telemetry.event("warning", "slo.sample_failed", dependency="mongodb",
+                                             operation="slo_snapshot", reason=mongo_failure_reason(exc),
+                                             error_type=type(exc).__name__)
+                    slo_failed = True
+            else:
+                self.telemetry.observe_slo(None)
             last_up = up
             self.draining.wait(3)
 

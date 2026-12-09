@@ -75,6 +75,26 @@ class LifecycleTests(unittest.TestCase):
         self.assertTrue(all(math.isnan(v) for v in queue[0].args))
         self.assertEqual(queue[1:], [call(2, 0.75), call(2, 0.75)])
 
+    def test_slo_measurement_failure_keeps_queue_available(self):
+        runtime = self.new_runtime()
+        runtime.store.ping.return_value = True
+        runtime.store.queue_snapshot.return_value = (1, 0)
+        sample = {"eligible": 1, "good": 1, "ratio": 1.0}
+        runtime.store.slo_snapshot.side_effect = [OperationFailure("slo"), OperationFailure("slo"), sample]
+        gates = []
+
+        def next_cycle(_timeout):
+            gates.append(runtime.unavailable_diagnostic())
+            if len(gates) == 3:
+                runtime.draining.set()
+
+        with patch.object(runtime.draining, "wait", side_effect=next_cycle):
+            runtime._monitor()
+        self.assertEqual(gates, [None, None, None])
+        self.assertEqual(runtime.telemetry.observe_slo.call_args_list, [call(None), call(None), call(sample)])
+        self.assertEqual(sum(c.args[1] == "slo.sample_failed"
+                             for c in runtime.telemetry.event.call_args_list), 1)
+
     def test_failed_queue_read_disables_readiness_even_if_ping_works(self):
         runtime = self.new_runtime()
         runtime.store.ping.return_value = True

@@ -6,13 +6,16 @@ from prometheus_client import CONTENT_TYPE_LATEST
 from pymongo.errors import PyMongoError
 from werkzeug.exceptions import HTTPException
 
+from .incidents import register_incidents
 from .storage import CATEGORIES, SCENARIOS, STATUSES, Conflict
 from .telemetry import mongo_failure_reason
+from .tracing import register_http_tracing
 
 
 MONGO_OPERATIONS_BY_ENDPOINT = {
     "summary": "summary", "tickets": "list_recent", "create": "create",
     "detail": "get", "retry": "retry",
+    "incident_status": "incident_status", "incident_start": "incident_start", "incident_cancel": "incident_cancel",
 }
 
 
@@ -26,6 +29,8 @@ def valid_uuid(value):
 def create_app(store, telemetry, draining=None, initialized=None, unavailable_diagnostic=None):
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 4096
+    register_http_tracing(app, telemetry.tracing)
+    register_incidents(app, store, telemetry)
 
     def unavailable():
         if unavailable_diagnostic is not None:
@@ -98,6 +103,13 @@ def create_app(store, telemetry, draining=None, initialized=None, unavailable_di
     @app.get("/api/resumo")
     def summary():
         return jsonify(store.summary())
+
+    @app.get("/api/laboratorio/slo")
+    def slo():
+        sample = telemetry.latest_slo
+        if sample is None:
+            return error("A amostra do SLO ainda está indisponível.", 503)
+        return jsonify(sample)
 
     @app.get("/api/solicitacoes")
     def tickets():

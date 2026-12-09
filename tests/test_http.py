@@ -34,6 +34,19 @@ class WebContractTests(unittest.TestCase):
         self.assertEqual(response.mimetype, "text/html")
         self.assertIn("FilaLab", response.get_data(as_text=True))
 
+    def test_slo_empty_window_and_missing_sample_are_distinct(self):
+        endpoint = "/api/laboratorio/slo"
+        self.assertEqual(self.client.get(endpoint).status_code, 503)
+        empty = {"target": 0.95, "ratio": None, "eligible": 0, "good": 0}
+        self.telemetry.observe_slo(empty)
+        self.assertEqual(self.client.get(endpoint).get_json(), empty)
+        metrics = self.client.get("/metrics").get_data(as_text=True)
+        self.assertIn("filalab_slo_eligible_tickets 0.0", metrics)
+        self.assertIn("filalab_slo_attainment_ratio NaN", metrics)
+        self.telemetry.observe_slo(None)
+        self.assertEqual(self.client.get(endpoint).status_code, 503)
+        self.assertIn("filalab_slo_eligible_tickets NaN", self.telemetry.render().decode())
+
     def test_create_and_replay_are_correlated(self):
         request_id = str(uuid4())
         key = str(uuid4())

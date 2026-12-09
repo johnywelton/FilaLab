@@ -57,7 +57,7 @@ h1 { font-size: clamp(31px, 4.25vw, 56px); font-weight: 550; line-height: 1.1; l
 .pill[data-state="offline"][aria-pressed="true"] { color: var(--amber); border-color: #695735; background: #302a1d; }
 .pill[aria-pressed="false"] { color: var(--muted); background: transparent; border-color: var(--line); }
 .light,.signal { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
-.metrics { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 12px; margin-bottom: 24px; }
+.metrics { display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: 12px; margin-bottom: 24px; }
 .metric { padding: 18px clamp(14px,2.25vw,28px); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
 .metric-top { display: flex; align-items: center; gap: 11px; font-size: 13px; font-weight: 590; color: var(--muted); }
 .metric-figure { color: var(--accent); font-size: 17px; }
@@ -65,6 +65,9 @@ h1 { font-size: clamp(31px, 4.25vw, 56px); font-weight: 550; line-height: 1.1; l
 .processing { --accent: var(--blue); }
 .done { --accent: var(--mint); }
 .failed { --accent: var(--red); }
+.dead-letter { --accent: #dfb7ff; }
+#open-dlq { text-align: left; }
+#open-dlq:hover { background: var(--raised); border-color: var(--accent); }
 .metric strong { display: block; margin-top: 10px; font-size: clamp(27px,3.1vw,42px); font-weight: 510; font-variant-numeric: tabular-nums; line-height: 1.14; letter-spacing: -.055em; }
 .content-grid { display: grid; grid-template-columns: minmax(0,2fr) minmax(265px,.94fr); align-items: start; gap: 18px; }
 .panel { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); min-width: 0; }
@@ -112,7 +115,7 @@ form label { margin-bottom: 6px; }
 .form-message { margin-top: 12px; }
 .notice { margin: 0 0 14px; }
 .danger { color: #ffd2ca; background: #362323; border-color: #6b443f; }
-#lab-form { padding: 7px 24px 24px; }
+#incident-form,#lab-form { padding: 7px 24px 24px; }
 .pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; }
 .lab-controls { margin-top: 19px; display: flex; align-items: center; gap: 12px; }
 .lab-controls .ghost { min-height: 41px; }
@@ -180,3 +183,30 @@ dialog h3 { margin-top: 18px; font-size: 15px; }
   .badge { font-size: 10px; }
 }
 @media (prefers-reduced-motion: reduce) { *,*::after,*::before { transition: none !important; } }
+
+.lab-grid { grid-template-columns: minmax(0,1.2fr) minmax(0,1fr); }
+.slo-body { padding: 0 24px 22px; }
+.slo-result,.trace-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.slo-result strong { font-size: clamp(30px,4vw,45px); line-height: 1.2; letter-spacing: -.05em; font-variant-numeric: tabular-nums; }
+#slo-status { font-size: 12px; font-weight: 650; color: var(--muted); }
+#slo-status[data-state="met"] { color: var(--mint); }
+#slo-status[data-state="missed"] { color: var(--red); }
+.slo-track { height: 8px; border-radius: 4px; background: #2e3c34; position: relative; margin: 10px 0 16px; }
+#slo-fill { display: block; width: 0; height: 100%; border-radius: inherit; background: var(--mint); }
+#slo-fill[data-state="missed"] { background: var(--red); }
+#slo-target { position: absolute; left: 95%; top: -3px; bottom: -3px; border-left: 2px solid var(--fg); }
+.slo-counts,.trace-times { display: flex; flex-wrap: wrap; gap: 10px 24px; }
+.slo-counts dt,.trace-times dt { font-size: 12px; color: var(--muted); }
+.slo-counts dd,.trace-times dd { font-variant-numeric: tabular-nums; }
+#incident-state { color: var(--fg); }
+#lab-refresh { margin-left: auto; }
+.trace-panel { padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+.trace-times { margin-top: 7px; }
+.trace-link { color: var(--mint); font-size: 13px; }
+.trace-controls .ghost { min-height: 30px; }
+@media(max-width:750px) {
+  .lab-grid { grid-template-columns: 1fr; }
+  .lab-controls { flex-wrap: wrap; }
+  #open-dlq { grid-column: 1/-1; display: flex; justify-content: space-between; align-items: center; }
+  #open-dlq strong { margin: 0; }
+}

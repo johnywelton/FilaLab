@@ -4,6 +4,7 @@ from time import monotonic
 from pymongo.errors import PyMongoError
 
 from .telemetry import mongo_failure_reason
+from .tracing import process_ticket
 
 # Esperas simulam trabalho de um sistema externo sem consumir CPU.
 PROFILES = {
@@ -11,6 +12,15 @@ PROFILES = {
     "lento": (3.0, "concluida"),
     "falha": (0.65, "falhou"),
 }
+
+
+def _work_profile(job):
+    scenario = job["scenario"]
+    if scenario == "transitoria":
+        return "falha" if job.get("cycle_attempt", 1) <= 2 else "normal"
+    if scenario == "permanente":
+        return "falha"
+    return scenario if job["attempt"] == 1 else "normal"
 
 
 class Worker:
@@ -46,13 +56,15 @@ class Worker:
         job = self.store.claim()
         if job is None:
             return False
-        profile = job["scenario"] if job["attempt"] == 1 else "normal"
-        seconds, outcome = PROFILES[profile]
-        start = monotonic()
-        if self._stopping.wait(seconds):
-            self.store.release(job)
-            return False
-        self.store.finish(job, outcome, monotonic() - start)
+        with process_ticket(self.telemetry, job) as span:
+            seconds, outcome = PROFILES[_work_profile(job)]
+            start = monotonic()
+            if self._stopping.wait(seconds):
+                self.store.release(job)
+                return False
+            committed = self.store.finish(job, outcome, monotonic() - start)
+            if span is not None and committed:
+                span.set_attribute("filalab.outcome", outcome)
         return True
 
     def _run(self):

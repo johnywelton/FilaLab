@@ -39,6 +39,7 @@
       <article class="metric processing"><div class="metric-top"><span class="metric-figure icon spinner" aria-hidden="true"></span><span>Em processamento</span></div><strong id="n-em_processamento">—</strong></article>
       <article class="metric done"><div class="metric-top"><span class="metric-figure icon check" aria-hidden="true"></span><span>Concluídas</span></div><strong id="n-concluida">—</strong></article>
       <article class="metric failed"><div class="metric-top"><span class="metric-figure icon cross" aria-hidden="true"></span><span>Com falha</span></div><strong id="n-falhou">—</strong></article>
+      <button id="open-dlq" class="metric dead-letter" type="button" aria-label="Mostrar solicitações na fila de falhas definitivas"><span class="metric-top"><span class="metric-figure" aria-hidden="true">↳</span><span>Na DLQ</span></span><strong id="n-dlq">—</strong></button>
     </section>
 
     <section id="queue-view" class="content-grid" aria-label="Operação da fila">
@@ -48,7 +49,7 @@
           <button class="ghost" id="refresh" type="button" title="Atualizar dados"><span class="refresh-icon" aria-hidden="true">↻</span>Atualizar</button>
         </div>
         <div class="filters"><label for="status-filter">Situação</label>
-          <select id="status-filter"><option value="">Todas as situações</option><option value="na_fila">Na fila</option><option value="em_processamento">Em processamento</option><option value="concluida">Concluída</option><option value="falhou">Com falha</option></select>
+          <select id="status-filter"><option value="">Todas as situações</option><option value="na_fila">Na fila</option><option value="em_processamento">Em processamento</option><option value="concluida">Concluída</option><option value="falhou">Com falha</option><option value="dlq">Falhas definitivas (DLQ)</option></select>
         </div>
         <div class="table-wrap">
           <table><caption class="sr-only">Solicitações recentes, ordenadas por criação. Selecione um protocolo para ver o histórico.</caption>
@@ -64,7 +65,7 @@
           <label for="category">Categoria</label>
           <select name="category" id="category"><option value="acesso">Acesso</option><option value="cadastro">Cadastro</option><option value="faturamento">Faturamento</option></select>
           <label for="scenario">Cenário de processamento</label>
-          <select name="scenario" id="scenario" aria-describedby="scenario-hint"><option value="normal">Normal</option><option value="lento">Lento</option><option value="falha">Falha controlada</option></select>
+          <select name="scenario" id="scenario" aria-describedby="scenario-hint"><option value="normal">Normal</option><option value="lento">Lento</option><option value="falha">Falha controlada</option><option value="transitoria">Falha transitória</option><option value="permanente">Falha permanente</option></select>
           <p id="scenario-hint" class="hint">O worker processa a solicitação no tempo habitual.</p>
           <button class="primary" id="create-submit" type="submit">Criar solicitação <span aria-hidden="true">↗</span></button>
           <p id="create-message" class="form-message" role="status" hidden></p>
@@ -72,12 +73,39 @@
       </aside>
     </section>
 
-    <section id="lab-view" class="content-grid" aria-label="Laboratório de tráfego" hidden>
+    <section id="lab-view" class="content-grid lab-grid" aria-label="Laboratório de tráfego" hidden>
+      <section class="panel lab-setup" aria-labelledby="incident-title">
+        <div class="panel-header"><div><h2 id="incident-title">Simular incidente</h2><p class="muted">O efeito vale para todas as réplicas durante o período escolhido.</p></div></div>
+        <form id="incident-form">
+          <div class="pair">
+            <div><label for="incident-kind">Incidente</label><select id="incident-kind" aria-describedby="incident-hint"><option value="worker_pausado">Pausar o worker</option><option value="mongo_lento">Adicionar latência ao MongoDB</option></select></div>
+            <div><label for="incident-duration">Duração</label><select id="incident-duration"><option value="15">15 segundos</option><option value="30" selected>30 segundos</option><option value="60">1 minuto</option><option value="120">2 minutos</option></select></div>
+          </div>
+          <p class="hint" id="incident-hint">Novas solicitações continuam entrando. Trabalhos em andamento podem terminar.</p>
+          <div class="lab-controls">
+            <button class="primary" type="submit" id="incident-start" disabled>Iniciar incidente</button>
+            <button class="ghost" type="button" id="incident-stop" hidden>Encerrar incidente</button>
+            <button class="ghost" type="button" id="lab-refresh">Atualizar</button>
+          </div>
+          <p class="hint" id="incident-state" role="status">Consultando o incidente atual…</p>
+          <p class="form-message" id="incident-message" role="status" hidden></p>
+        </form>
+      </section>
+      <section class="panel slo-panel" aria-labelledby="slo-title">
+        <div class="panel-header"><div><h2 id="slo-title">Prazo de conclusão (SLO)</h2><p class="muted" id="slo-objective">Meta de 95% das solicitações normais concluídas em até 10 segundos, incluindo a espera na fila.</p></div></div>
+        <div class="slo-body">
+          <div class="slo-result"><strong id="slo-ratio">—</strong><span id="slo-status">Consultando</span></div>
+          <div class="slo-track" aria-hidden="true"><i id="slo-fill"></i><i id="slo-target"></i></div>
+          <dl class="slo-counts"><div><dt>No prazo</dt><dd id="slo-good">—</dd></div><div><dt>Fora do prazo</dt><dd id="slo-missed">—</dd></div><div><dt>Avaliadas</dt><dd id="slo-eligible">—</dd></div></dl>
+          <p class="hint" id="slo-window">A janela de cinco minutos inclui apenas solicitações cujo prazo já terminou.</p>
+          <p class="form-message danger" id="slo-error" role="status" hidden></p>
+        </div>
+      </section>
       <section class="panel lab-setup">
         <div class="panel-header"><div><h2>Gerar tráfego</h2><p class="muted">Envie um lote de solicitações pela mesma fila do painel.</p></div></div>
         <form id="lab-form">
           <div class="pair"><div><label for="lab-size">Tamanho do lote</label><select id="lab-size"><option value="3">3 solicitações</option><option value="6" selected>6 solicitações</option><option value="12">12 solicitações</option></select></div>
-          <div><label for="lab-profile">Perfil de tráfego</label><select id="lab-profile" aria-describedby="lab-preview"><option value="misto">Misto</option><option value="normal">Normal</option><option value="lento">Lento</option><option value="falha">Falha controlada</option></select></div></div>
+          <div><label for="lab-profile">Perfil de tráfego</label><select id="lab-profile" aria-describedby="lab-preview"><option value="misto">Misto</option><option value="normal">Normal</option><option value="lento">Lento</option><option value="falha">Falha controlada</option><option value="transitoria">Falha transitória</option><option value="permanente">Falha permanente</option></select></div></div>
           <p class="hint" id="lab-preview">O perfil misto alterna solicitações normais, lentas e com falha.</p>
           <div class="lab-controls"><button class="primary" id="run-batch" type="submit">Iniciar lote <span aria-hidden="true">→</span></button><button class="ghost" id="stop-batch" type="button" hidden>Interromper lote</button></div>
           <div class="progress-block" id="progress-block" hidden><label for="batch-progress">Envio do lote</label><progress id="batch-progress" value="0" max="6"></progress></div>
@@ -87,7 +115,7 @@
       <aside class="panel guide"><h2>O que observar</h2>
         <dl><div><dt><i class="signal done"></i>Normal</dt><dd>Compare o volume criado com o volume concluído no período.</dd></div>
         <div><dt><i class="signal processing"></i>Lento</dt><dd>Acompanhe o tempo de processamento e o acúmulo na fila.</dd></div>
-        <div><dt><i class="signal failed"></i>Falha controlada</dt><dd>Abra o histórico e use o ID da requisição para localizar a tentativa no Graylog.</dd></div></dl>
+        <div><dt><i class="signal dead-letter"></i>Retentativas e DLQ</dt><dd>Compare os cenários de falha transitória e permanente. Abra o protocolo para ver as tentativas e o rastreamento.</dd></div></dl>
       </aside>
     </section>
   </main>
