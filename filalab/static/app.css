@@ -54,6 +54,7 @@ h1 { font-size: clamp(31px, 4.25vw, 56px); font-weight: 550; line-height: 1.1; l
 .sync { flex: none; display: grid; justify-items: end; gap: 6px; }
 .sync small { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .pill { display: inline-flex; align-items: center; gap: 8px; padding: 5px 12px; border: 1px solid #3d5a47; border-radius: 20px; background: #1d3226; color: var(--mint); font-size: 12px; font-weight: 650; min-height: 32px; }
+.pill[data-state="offline"][aria-pressed="true"] { color: var(--amber); border-color: #695735; background: #302a1d; }
 .pill[aria-pressed="false"] { color: var(--muted); background: transparent; border-color: var(--line); }
 .light,.signal { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .metrics { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 12px; margin-bottom: 24px; }

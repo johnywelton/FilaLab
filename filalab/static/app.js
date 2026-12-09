@@ -18,6 +18,8 @@ const mixedScenarios = ["normal", "lento", "falha"];
 const timeFormat = new Intl.DateTimeFormat("pt-BR", { timeStyle: "medium" });
 const dateFormat = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "medium" });
 let live = true;
+let syncState = "connecting";
+let lastSyncTime = null;
 let pendingRead = null;
 let listSignature = null;
 let selectedId = null;
@@ -37,7 +39,7 @@ function element(tag, content, className) {
 
 function message(id, text, isError = false) {
   const node = $(id);
-  node.textContent = text;
+  if (node.textContent !== text) node.textContent = text;
   node.classList.toggle("danger", isError);
   node.hidden = !text;
 }
@@ -56,17 +58,32 @@ function uuid() {
 }
 
 async function api(path, options = {}) {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (options.signal?.aborted) abort();
+  else options.signal?.addEventListener("abort", abort);
+  const timer = setTimeout(abort, 12000);
   let response;
+  let data;
   try {
-    response = await fetch(path, { cache: "no-store", ...options });
+    response = await fetch(path, { cache: "no-store", ...options, signal: controller.signal });
+    data = await response.json();
   } catch (error) {
-    if (error.name === "AbortError") throw error;
-    throw new Error("Falha de conexão. Verifique a rede e tente novamente.");
+    if (options.signal?.aborted) throw error;
+    if (!response || response.ok || controller.signal.aborted) {
+      const reason = controller.signal.aborted ? "O serviço demorou a responder." : "Falha de conexão com o serviço.";
+      throw Object.assign(new Error(reason), { transient: true });
+    }
+    data = {};
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener("abort", abort);
   }
-  const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const reason = typeof data.error === "string" ? data.error : "Falha ao consultar o serviço (HTTP " + response.status + ").";
-    throw new Error(reason + (data.request_id ? " ID da requisição: " + data.request_id : ""));
+    const reason = typeof data?.error === "string" ? data.error : "Falha ao consultar o serviço (HTTP " + response.status + ").";
+    const error = new Error(reason + (data?.request_id ? " ID da requisição: " + data.request_id : ""));
+    error.transient = [408, 502, 503, 504].includes(response.status);
+    throw error;
   }
   return data;
 }
@@ -129,6 +146,17 @@ function inLab() {
   return location.hash === "#laboratorio";
 }
 
+function showSync(state) {
+  syncState = state;
+  const button = $("sync-toggle");
+  button.dataset.state = state;
+  button.setAttribute("aria-pressed", String(live));
+  button.title = live ? "Pausar atualização automática" : "Ativar atualização automática";
+  const labels = { connecting: "Conectando", online: "Ao vivo", offline: "Reconectando" };
+  button.lastElementChild.textContent = live ? labels[state] : "Pausado";
+  $("last-sync").textContent = lastSyncTime ? "Última atualização às " + lastSyncTime : "Aguardando dados da fila";
+}
+
 async function refresh(force = false) {
   if (pendingRead && !force) return;
   pendingRead?.abort();
@@ -151,16 +179,23 @@ async function refresh(force = false) {
       $("total-count").textContent = page.items.length + " em exibição · " +
         summary.total.toLocaleString("pt-BR") + " no total";
     }
-    $("last-sync").textContent = "Atualizado às " + timeFormat.format(new Date());
+    lastSyncTime = timeFormat.format(new Date());
+    showSync("online");
     message("load-error", "");
+    if (draft?.waiting) {
+      draft.waiting = false;
+      message("create-message", "Conexão restabelecida. Envie a solicitação novamente para confirmar o protocolo.");
+    }
+    if (batch?.waiting && live && !document.hidden) sendBatch();
   } catch (error) {
     if (pendingRead !== controller || error.name === "AbortError") return;
-    $("last-sync").textContent = "Atualização indisponível";
+    showSync("offline");
     if (listSignature === null) {
       $("empty-title").textContent = "Aguardando dados da fila";
       $("total-count").textContent = "Consulta indisponível";
     }
-    message("load-error", "Os dados da fila não foram atualizados. " + error.message, true);
+    const reason = error.transient ? "O painel tenta novamente enquanto a atualização ao vivo está ativa." : error.message;
+    message("load-error", "Os dados da fila não foram atualizados. " + reason, true);
   } finally {
     if (pendingRead === controller) pendingRead = null;
   }
@@ -194,9 +229,7 @@ $("status-filter").addEventListener("change", () => {
 $("refresh").addEventListener("click", () => refresh(true));
 $("sync-toggle").addEventListener("click", () => {
   live = !live;
-  $("sync-toggle").setAttribute("aria-pressed", String(live));
-  $("sync-toggle").title = live ? "Pausar atualização automática" : "Ativar atualização automática";
-  $("sync-toggle").lastElementChild.textContent = live ? "Ao vivo" : "Pausado";
+  showSync(syncState);
   if (live) updateVisible();
 });
 function updateVisible() {
@@ -205,6 +238,7 @@ function updateVisible() {
   if (selectedId && !retrying) readDetail(selectedId);
 }
 window.addEventListener("hashchange", selectView);
+window.addEventListener("online", updateVisible);
 document.addEventListener("visibilitychange", updateVisible);
 window.setInterval(updateVisible, 5000);
 
@@ -219,6 +253,7 @@ $("create-form").addEventListener("submit", async (event) => {
   if (!draft || draft.category !== category || draft.scenario !== scenario) {
     draft = { category, scenario, key: uuid() };
   }
+  draft.waiting = false;
   $("create-submit").disabled = true;
   message("create-message", "Enviando solicitação…");
   try {
@@ -227,6 +262,7 @@ $("create-form").addEventListener("submit", async (event) => {
     message("create-message", "Solicitação " + protocol(ticket.id) + " registrada.");
     await refresh(true);
   } catch (error) {
+    draft.waiting = error.transient;
     message("create-message", error.message, true);
   } finally {
     $("create-submit").disabled = false;
@@ -339,18 +375,32 @@ $("lab-size").addEventListener("change", resetBatch);
 $("lab-profile").addEventListener("change", resetBatch);
 $("stop-batch").addEventListener("click", () => {
   stopRequested = true;
+  if (!batchRunning && batch) {
+    const result = batch.sent + " de " + batch.keys.length + " solicitações confirmadas.";
+    resetBatch();
+    $("stop-batch").hidden = true;
+    ["lab-size", "lab-profile"].forEach((id) => { $(id).disabled = false; });
+    message("batch-message", "Lote interrompido. " + result);
+    return;
+  }
   $("stop-batch").disabled = true;
   message("batch-message", "Interrompendo após o envio em andamento…");
 });
-$("lab-form").addEventListener("submit", async (event) => {
+$("lab-form").addEventListener("submit", (event) => {
   event.preventDefault();
   if (batchRunning) return;
   const size = Number($("lab-size").value);
   const profile = $("lab-profile").value;
   if (![3, 6, 12].includes(size) || !["misto", ...mixedScenarios].includes(profile)) return;
-  if (!batch) batch = { sent: 0, keys: Array.from({ length: size }, uuid) };
+  if (!batch) batch = { sent: 0, profile, keys: Array.from({ length: size }, uuid) };
+  return sendBatch();
+});
+
+async function sendBatch() {
+  if (!batch || batchRunning) return;
   const run = batch;
-  let failed = false;
+  const size = run.keys.length;
+  run.waiting = false;
   const categoryOrder = Object.keys(categories);
   batchRunning = true;
   stopRequested = false;
@@ -363,7 +413,7 @@ $("lab-form").addEventListener("submit", async (event) => {
   try {
     while (run.sent < size && !stopRequested) {
       const index = run.sent;
-      const scenario = profile === "misto" ? mixedScenarios[index % mixedScenarios.length] : profile;
+      const scenario = run.profile === "misto" ? mixedScenarios[index % mixedScenarios.length] : run.profile;
       await createTicket(categoryOrder[index % categoryOrder.length], scenario, run.keys[index]);
       run.sent++;
       $("batch-progress").value = run.sent;
@@ -374,14 +424,22 @@ $("lab-form").addEventListener("submit", async (event) => {
     const result = run.sent === size ? "Lote enviado." : "Lote interrompido.";
     message("batch-message", result + " " + run.sent + " de " + size + " solicitações confirmadas.");
   } catch (error) {
-    failed = true;
-    message("batch-message", "Lote pausado após " + run.sent + " confirmações. " + error.message, true);
+    if (stopRequested) {
+      batch = null;
+      message("batch-message", "Lote interrompido. " + run.sent + " de " + size + " solicitações confirmadas.");
+    } else {
+      run.waiting = Boolean(error.transient);
+      const reason = run.waiting ? "Com a atualização ao vivo ativa, o envio continua quando a conexão voltar." : error.message;
+      message("batch-message", "Lote pausado após " + run.sent + " confirmações. " + reason, true);
+    }
   } finally {
     batchRunning = false;
-    ["lab-size", "lab-profile", "run-batch"].forEach((id) => { $(id).disabled = false; });
-    $("run-batch").firstChild.textContent = failed ? "Retomar lote " : "Iniciar lote ";
-    $("stop-batch").hidden = true;
-    await refresh(true);
+    ["lab-size", "lab-profile"].forEach((id) => { $(id).disabled = run.waiting; });
+    $("run-batch").disabled = false;
+    $("run-batch").firstChild.textContent = batch ? "Retomar lote " : "Iniciar lote ";
+    $("stop-batch").hidden = !run.waiting;
+    if (!run.waiting) await refresh(true);
   }
-});
+}
+showSync("connecting");
 selectView();

@@ -94,6 +94,34 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(runtime.telemetry.mongodb_up.call_args_list,
                          [call(True), call(False), call(True)])
 
+    def test_same_app_reopens_reads_and_writes_after_each_outage(self):
+        runtime = self.new_runtime()
+        offline = ConnectionFailure("MongoDB indisponível")
+        runtime.store.ping.side_effect = [True, offline, True, True, True, offline, True]
+        # O primeiro ping da recuperação funciona, mas a criação do índice
+        # único ainda falha. A API só pode aceitar reenvios no próximo ciclo.
+        runtime.store.ensure_indexes.side_effect = [None, offline, None, None]
+        runtime.store.queue_snapshot.return_value = (0, 0)
+        runtime.store.summary.return_value = {"total": 0, "counts": {}}
+        runtime.store.create.return_value = ({"id": "teste"}, True)
+        client = create_app(runtime.store, runtime.telemetry, runtime.draining, runtime.available).test_client()
+        responses = []
+
+        def probe(_timeout):
+            read = client.get("/api/resumo")
+            write = client.post("/api/solicitacoes", json={"category": "acesso", "scenario": "normal"})
+            responses.append((read.status_code, write.status_code))
+            if len(responses) == 7:
+                runtime.draining.set()
+
+        with patch.object(runtime.draining, "wait", side_effect=probe):
+            runtime._monitor()
+        self.assertEqual(responses, [(200, 201), (503, 503), (503, 503), (200, 201),
+                                     (200, 201), (503, 503), (200, 201)])
+        self.assertEqual(runtime.store.ensure_indexes.call_count, 4)
+        self.assertEqual(runtime.store.create.call_count, 4)
+        runtime.worker.start.assert_called_once_with()
+
     def test_shutdown_during_startup_joins_monitor_and_closes_resources_once(self):
         runtime = self.new_runtime()
         checking = threading.Event()

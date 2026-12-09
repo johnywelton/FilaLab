@@ -51,10 +51,12 @@ class Runtime:
         last_up = None
         while not self.draining.is_set():
             try:
-                if not self.initialized.is_set():
-                    self.store.ensure_indexes()
                 if not self.store.ping():
                     raise PyMongoError("ping")
+                if not self.available.is_set():
+                    # Um MongoDB reiniciado pode ter voltado com um volume novo.
+                    # O índice único precisa existir antes de aceitar reenvios.
+                    self.store.ensure_indexes()
                 self.telemetry.queue_snapshot(*self.store.queue_snapshot())
                 if not self.initialized.is_set() and not self.draining.is_set():
                     self.worker.start()

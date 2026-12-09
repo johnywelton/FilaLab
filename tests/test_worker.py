@@ -2,6 +2,8 @@ import unittest
 from threading import Event
 from unittest.mock import Mock, patch
 
+from pymongo.errors import AutoReconnect
+
 from filalab.worker import PROFILES, Worker
 
 
@@ -36,3 +38,17 @@ class WorkerTests(unittest.TestCase):
         self.assertTrue(worker.stop(timeout=2))
         store.release.assert_called_once_with(job)
         store.finish.assert_not_called()
+
+    def test_worker_continues_claiming_after_disconnect(self):
+        store = Mock()
+        job = {"scenario": "normal", "attempt": 1}
+        offline = AutoReconnect("MongoDB indisponível")
+        store.claim.side_effect = [offline, offline, job]
+        worker = Worker(store, Mock())
+        store.finish.side_effect = lambda *_args: worker.request_stop()
+        with patch.object(worker._stopping, "wait", return_value=False):
+            worker._run()
+        self.assertEqual(store.claim.call_count, 3)
+        self.assertEqual(store.finish.call_args.args[:2], (job, "concluida"))
+        self.assertEqual([call.args for call in worker.telemetry.event.call_args_list],
+                         [("error", "worker.mongo_unavailable"), ("info", "worker.mongo_recovered")])

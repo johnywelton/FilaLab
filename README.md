@@ -1,4 +1,4 @@
-# FilaLab
+# FilaLab - V2
 
 Uma central de solicitações de acesso, cadastro e faturamento para praticar observabilidade. Pela interface web você cria solicitações, acompanha a fila, consulta o histórico e reprocessa falhas. Cada execução produz eventos de negócio e medições de tempo. O MongoDB guarda o estado compartilhado entre as réplicas.
 
@@ -15,6 +15,15 @@ python -m filalab
 ```
 
 Abra **http://localhost:8080/**. A URI acima serve para um MongoDB local de laboratório que aceite essa conexão. Para um banco autenticado, use o arquivo de credencial descrito abaixo. O usuário da aplicação precisa ler, gravar, agregar e criar índices no banco escolhido. A primeira inicialização cria a coleção `tickets` e os índices por meio do driver.
+
+## Testar a reconexão com dois contêineres
+
+Use a rede Docker do laboratório e o nome ou alias estável do banco na `MONGODB_URI` da aplicação. Por exemplo, se o contêiner se chama `mongo`, uma URI para um laboratório sem autenticação é `mongodb://mongo:27017/filalab`. O Docker resolve o nome quando os dois contêineres pertencem à mesma rede bridge criada pelo usuário. [Redes bridge do Docker](https://docs.docker.com/engine/network/drivers/bridge/)
+
+1. Abra **Laboratório** com **Ao vivo** ativo. Mantenha a aba aberta e visível. Anote o total atual de solicitações.
+2. No terminal do laboratório, execute `docker stop mongo`, trocando `mongo` pelo nome do seu contêiner. Aguarde o aviso de indisponibilidade. Inicie um lote de três solicitações e mantenha o lote aguardando.
+3. Execute `docker start mongo` e acompanhe o painel. Quando a API recuperar o acesso ao banco, o aviso desaparece, o lote volta a avançar e o total aumenta em três. A confirmação de um envio interrompido usa a mesma chave da primeira tentativa.
+4. Para acompanhar a recuperação pelo terminal, consulte `curl -i http://localhost:8080/health/ready`. Durante a queda o endpoint retorna 503. Depois da recuperação volta a 200. Os logs da aplicação registram as transições com `mongodb.unavailable` e `mongodb.ready`.
 
 ## Primeiro exercício
 
@@ -109,5 +118,7 @@ python -m unittest discover -s tests -v
 ```
 
 Para incluir os testes com banco real, defina `MONGO_TEST_URI` com a URI de uma instância de testes e execute o mesmo comando. A suíte cria e remove um banco exclusivo com prefixo `filalab_test_` por teste de integração. Ela cobre concorrência de criação, recuperação de reserva e histórico de reprocessamento.
+
+Para verificar a reconexão do painel e a retomada de lotes, execute `node --test tests/test_painel.cjs` com Node.js 22.
 
 O código da aplicação está em `filalab/`. A interface fica em `templates/` e `static/` dentro desse pacote. O processamento está em `storage.py` e `worker.py`. As medições e a emissão de logs estão em `telemetry.py`.
