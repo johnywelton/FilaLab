@@ -1,5 +1,6 @@
 """Observability for a single application process (one process per pod)."""
 
+import errno
 import json
 import math
 import os
@@ -14,6 +15,10 @@ from datetime import datetime, timezone
 
 from prometheus_client import (
     CollectorRegistry, Counter, Gauge, Histogram, ProcessCollector, generate_latest,
+)
+from pymongo.errors import (
+    ConnectionFailure, NetworkTimeout, NotPrimaryError, OperationFailure,
+    ServerSelectionTimeoutError, WaitQueueTimeoutError,
 )
 
 
@@ -43,10 +48,99 @@ FIELD_ENUMS = {
     "status": ("na_fila", "em_processamento", *OUTCOMES),
     "outcome": (*OUTCOMES, "success", "error"),
     "method": METHODS, "route": ROUTES, "operation": OPERATIONS,
+    "dependency": {"mongodb"}, "failure_source": {"monitor", "request"},
 }
 FIELD_CODES = {"request_id", "ticket_id", "worker_id", "reason", "code", "error_type"}
 TOKEN = re.compile(r"[A-Za-z0-9_.-]{1,100}\Z")
 LATENCY_BUCKETS = (.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30)
+
+CHECK_SERVICE = "Verifique o estado do MongoDB e se a porta do serviço aceita conexões a partir da aplicação."
+CHECK_OPERATION = "Consulte a operação e o tipo do erro neste registro e compare com os logs do MongoDB no mesmo horário."
+MONGO_DIAGNOSTICS = {
+    "connection_refused": ("Uma tentativa de conexão foi recusada.", CHECK_SERVICE),
+    "dns_failure": ("A resolução do nome do servidor falhou.",
+                    "Confira o nome do serviço e a resolução DNS a partir da aplicação."),
+    "network_timeout": ("O driver atingiu o limite de tempo de uma operação de rede.",
+                        "Confira a conectividade entre a aplicação e o MongoDB e o tempo de resposta do banco."),
+    "server_selection_timeout": ("O driver não encontrou um servidor apto para a operação dentro do prazo.", CHECK_SERVICE),
+    "connection_lost": ("O driver não conseguiu estabelecer ou manter a conexão.", CHECK_SERVICE),
+    "authentication_failed": ("O MongoDB recusou a autenticação.",
+                              "Verifique a credencial configurada para a aplicação e o banco de autenticação."),
+    "authorization_denied": ("O MongoDB recusou a operação por falta de permissão.",
+                             "Confira as permissões do usuário da aplicação no banco e na coleção."),
+    "pool_timeout": ("O driver atingiu o prazo de espera por uma conexão livre.",
+                     "Confira o uso do pool e a duração das operações do banco."),
+    "not_primary": ("O servidor sinalizou que não pode atender como primário ou está em recuperação.",
+                    "Verifique o estado dos membros e a eleição do primário no replica set."),
+    "operation_timeout": ("O prazo da operação no MongoDB foi excedido.", CHECK_OPERATION),
+    "operation_failed": ("A operação com o MongoDB falhou.", CHECK_OPERATION),
+    "ping_failed": ("O MongoDB não confirmou o ping.", CHECK_SERVICE),
+    "mongodb_unavailable": ("A disponibilidade do banco ainda não foi confirmada.", CHECK_SERVICE),
+}
+
+
+def mongo_failure_reason(exc):
+    """Classifica o sinal do driver. Texto de exceção nunca entra nos campos de log."""
+    if isinstance(exc, OperationFailure):
+        if exc.code == 13:
+            return "authorization_denied"
+        if exc.code == 18:
+            return "authentication_failed"
+        return "operation_timeout" if exc.timeout else "operation_failed"
+    if isinstance(exc, WaitQueueTimeoutError):
+        return "pool_timeout"
+    if isinstance(exc, NotPrimaryError):
+        return "not_primary"
+    if not isinstance(exc, ConnectionFailure):
+        return "operation_failed"
+    cause = exc.__cause__
+    # O erro de seleção pode conter apenas o resumo textual dos erros de socket.
+    # Procure os marcadores do SO. Um prazo de seleção, sozinho, não prova recusa.
+    detail = str(exc)[:2048].lower()
+    if isinstance(cause, ConnectionRefusedError) or f"[errno {errno.ECONNREFUSED}]" in detail:
+        return "connection_refused"
+    if isinstance(cause, socket.gaierror) or any(
+        f"[errno {code}]" in detail for code in (socket.EAI_AGAIN, socket.EAI_NONAME)
+    ):
+        return "dns_failure"
+    if isinstance(exc, NetworkTimeout) or isinstance(cause, TimeoutError):
+        return "network_timeout"
+    if isinstance(exc, ServerSelectionTimeoutError):
+        return "server_selection_timeout"
+    return "connection_lost"
+
+
+def _describe_event(record):
+    event = record["event"]
+    reason = record.get("reason")
+    if event == "http.request" and record.get("status_code") == 503:
+        if reason == "app_starting":
+            record["message"] = "O FilaLab está iniciando e ainda não pode atender à requisição."
+            return
+        if reason == "app_draining":
+            record["message"] = "O FilaLab está encerrando e não aceita novas requisições."
+            return
+        if record.get("dependency") != "mongodb":
+            return
+        if record.get("failure_source") == "monitor":
+            summary = "A API devolveu HTTP 503 porque o monitor detectou uma falha de acesso ao MongoDB."
+        else:
+            summary = "A API devolveu HTTP 503 após uma falha de acesso ao MongoDB durante a requisição."
+    elif event == "mongodb.unavailable":
+        summary = "MongoDB indisponível para a fila do FilaLab."
+    elif event == "worker.mongo_unavailable":
+        summary = "O worker da fila aguarda para tentar acessar o MongoDB novamente."
+    elif event == "mongodb.ready":
+        record["message"] = ("A aplicação recuperou o acesso ao MongoDB. A fila está disponível."
+                             if record.get("recovered") else "O acesso ao MongoDB está pronto para atender a fila.")
+        return
+    elif event == "worker.mongo_recovered":
+        record["message"] = "O worker voltou a acessar a fila no MongoDB."
+        return
+    else:
+        return
+    detail, action = MONGO_DIAGNOSTICS.get(reason, MONGO_DIAGNOSTICS["operation_failed"])
+    record.update(message=f"{summary} {detail}", action=action)
 
 
 def _bounded(value, choices):
@@ -130,11 +224,11 @@ class _GelfSender:
     def _payload(record, epoch):
         payload = {
             "version": "1.1", "host": record["host"],
-            "short_message": record["event"], "timestamp": epoch,
+            "short_message": record.get("message", record["event"]), "timestamp": epoch,
             "level": LEVELS[record["level"]],
         }
         for name, value in record.items():
-            if name not in {"host", "timestamp", "level"}:
+            if name not in {"host", "timestamp", "level", "message"}:
                 # GELF additional fields accept strings and numbers.
                 payload["_" + name] = int(value) if type(value) is bool else value
         return json.dumps(payload, separators=(",", ":")).encode()
@@ -271,9 +365,10 @@ class Telemetry:
             "event": event if event in EVENTS else "telemetry.unknown_event",
             **_log_fields(fields),
         }
+        _describe_event(record)
         with self._output_lock:
             try:
-                print(json.dumps(record, separators=(",", ":")), file=sys.stdout, flush=True)
+                print(json.dumps(record, ensure_ascii=False, separators=(",", ":")), file=sys.stdout, flush=True)
             except (OSError, ValueError):
                 # A disconnected log pipeline must not change a persisted ticket's result.
                 pass

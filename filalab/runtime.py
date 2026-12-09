@@ -3,12 +3,13 @@ import os
 import re
 import threading
 from pathlib import Path
+from time import monotonic
 
 from pymongo import MongoClient
 from pymongo.errors import PyMongoError
 
 from .storage import Store
-from .telemetry import Telemetry
+from .telemetry import Telemetry, mongo_failure_reason
 from .web import create_app
 from .worker import Worker
 
@@ -40,6 +41,8 @@ class Runtime:
         self.initialized = threading.Event()
         self.available = threading.Event()
         self.draining = threading.Event()
+        self._availability_lock = threading.Lock()
+        self._mongo_failure = None
         self.monitor = threading.Thread(target=self._monitor, name="monitor-mongodb", daemon=True)
         self.closed = False
 
@@ -47,32 +50,61 @@ class Runtime:
         self.telemetry.event("info", "app.started")
         self.monitor.start()
 
+    def unavailable_diagnostic(self):
+        with self._availability_lock:
+            if self.draining.is_set():
+                return {"reason": "app_draining"}
+            if self.available.is_set():
+                return None
+            if self._mongo_failure is None:
+                return {"reason": "app_starting"}
+            return self._mongo_failure.copy()
+
+    def _check_mongodb(self):
+        operation = "ping"
+        try:
+            if not self.store.ping():
+                return {"dependency": "mongodb", "operation": operation, "reason": "ping_failed"}
+            if not self.available.is_set():
+                # Revalidar o índice único antes de aceitar reenvios.
+                operation = "ensure_indexes"
+                self.store.ensure_indexes()
+            operation = "queue_snapshot"
+            self.telemetry.queue_snapshot(*self.store.queue_snapshot())
+        except PyMongoError as exc:
+            return {"dependency": "mongodb", "operation": operation,
+                    "reason": mongo_failure_reason(exc), "error_type": type(exc).__name__}
+        return None
+
     def _monitor(self):
         last_up = None
+        outage_start = None
         while not self.draining.is_set():
-            try:
-                if not self.store.ping():
-                    raise PyMongoError("ping")
-                if not self.available.is_set():
-                    # Um MongoDB reiniciado pode ter voltado com um volume novo.
-                    # O índice único precisa existir antes de aceitar reenvios.
-                    self.store.ensure_indexes()
-                self.telemetry.queue_snapshot(*self.store.queue_snapshot())
-                if not self.initialized.is_set() and not self.draining.is_set():
-                    self.worker.start()
-                    self.initialized.set()
-                up = True
-                if self.initialized.is_set():
+            failure = self._check_mongodb()
+            if self.draining.is_set():
+                break
+            up = failure is None
+            if up and not self.initialized.is_set():
+                self.worker.start()
+                self.initialized.set()
+            with self._availability_lock:
+                self._mongo_failure = failure
+                if up:
                     self.available.set()
-            except PyMongoError as exc:
-                up = False
-                self.available.clear()
+                else:
+                    self.available.clear()
+            self.telemetry.mongodb_up(up)
+            if not up:
                 self.telemetry.queue_snapshot(float("nan"), float("nan"))
                 if last_up is not False:
-                    self.telemetry.event("warning", "mongodb.unavailable", error_type=type(exc).__name__)
-            self.telemetry.mongodb_up(up)
-            if up and last_up is not True:
-                self.telemetry.event("info", "mongodb.ready")
+                    outage_start = monotonic()
+                    self.telemetry.event("error", "mongodb.unavailable", **failure)
+            elif last_up is not True:
+                fields = {"dependency": "mongodb", "recovered": outage_start is not None}
+                if outage_start is not None:
+                    fields["elapsed_ms"] = (monotonic() - outage_start) * 1000
+                    outage_start = None
+                self.telemetry.event("info", "mongodb.ready", **fields)
             last_up = up
             self.draining.wait(3)
 
@@ -103,7 +135,8 @@ def make_app():
         raise RuntimeError("O driver rejeitou a configuração de conexão com o MongoDB.") from None
     telemetry = Telemetry()
     runtime = Runtime(client, database, telemetry)
-    app = create_app(runtime.store, telemetry, runtime.draining, runtime.available)
+    app = create_app(runtime.store, telemetry, runtime.draining, runtime.available,
+                     unavailable_diagnostic=runtime.unavailable_diagnostic)
     app.extensions["filalab"] = runtime
     runtime.start()
     atexit.register(runtime.close)

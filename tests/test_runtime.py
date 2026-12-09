@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, Mock, call, patch
 
-from pymongo.errors import ConnectionFailure, InvalidURI
+from pymongo.errors import ConnectionFailure, InvalidURI, OperationFailure, ServerSelectionTimeoutError
 
 from filalab.runtime import Runtime, make_app, mongo_settings
 from filalab.telemetry import Telemetry
@@ -93,6 +93,38 @@ class LifecycleTests(unittest.TestCase):
         runtime.worker.start.assert_called_once_with()
         self.assertEqual(runtime.telemetry.mongodb_up.call_args_list,
                          [call(True), call(False), call(True)])
+        failures = [entry for entry in runtime.telemetry.event.call_args_list
+                    if entry.args[1] == "mongodb.unavailable"]
+        self.assertEqual([entry.kwargs["operation"] for entry in failures], ["queue_snapshot"])
+
+    def test_outage_logs_once_and_gate_reports_latest_failure_until_recovery(self):
+        runtime = self.new_runtime()
+        secret = "mongodb://user:private@db.example/"
+        runtime.store.ping.side_effect = [True, ServerSelectionTimeoutError(secret), True, True]
+        runtime.store.ensure_indexes.side_effect = [None, OperationFailure(secret, code=13), None]
+        runtime.store.queue_snapshot.return_value = (0, 0)
+        self.assertEqual(runtime.unavailable_diagnostic(), {"reason": "app_starting"})
+        gates = []
+
+        def record_gate(_timeout):
+            gates.append(runtime.unavailable_diagnostic())
+            if len(gates) == 4:
+                runtime.draining.set()
+
+        with patch.object(runtime.draining, "wait", side_effect=record_gate), \
+             patch("filalab.runtime.monotonic", side_effect=[5, 11.5]):
+            runtime._monitor()
+        first_failure = {"dependency": "mongodb", "operation": "ping",
+                         "reason": "server_selection_timeout", "error_type": "ServerSelectionTimeoutError"}
+        self.assertEqual(gates, [None, first_failure,
+                                 {"dependency": "mongodb", "operation": "ensure_indexes",
+                                  "reason": "authorization_denied", "error_type": "OperationFailure"}, None])
+        self.assertEqual(runtime.unavailable_diagnostic(), {"reason": "app_draining"})
+        self.assertEqual(runtime.telemetry.event.call_args_list, [
+            call("info", "mongodb.ready", dependency="mongodb", recovered=False),
+            call("error", "mongodb.unavailable", **first_failure),
+            call("info", "mongodb.ready", dependency="mongodb", recovered=True, elapsed_ms=6500),
+        ])
 
     def test_same_app_reopens_reads_and_writes_after_each_outage(self):
         runtime = self.new_runtime()

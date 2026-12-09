@@ -1,4 +1,4 @@
-# FilaLab - V2
+# FilaLab
 
 Uma central de solicitações de acesso, cadastro e faturamento para praticar observabilidade. Pela interface web você cria solicitações, acompanha a fila, consulta o histórico e reprocessa falhas. Cada execução produz eventos de negócio e medições de tempo. O MongoDB guarda o estado compartilhado entre as réplicas.
 
@@ -24,6 +24,12 @@ Use a rede Docker do laboratório e o nome ou alias estável do banco na `MONGOD
 2. No terminal do laboratório, execute `docker stop mongo`, trocando `mongo` pelo nome do seu contêiner. Aguarde o aviso de indisponibilidade. Inicie um lote de três solicitações e mantenha o lote aguardando.
 3. Execute `docker start mongo` e acompanhe o painel. Quando a API recuperar o acesso ao banco, o aviso desaparece, o lote volta a avançar e o total aumenta em três. A confirmação de um envio interrompido usa a mesma chave da primeira tentativa.
 4. Para acompanhar a recuperação pelo terminal, consulte `curl -i http://localhost:8080/health/ready`. Durante a queda o endpoint retorna 503. Depois da recuperação volta a 200. Os logs da aplicação registram as transições com `mongodb.unavailable` e `mongodb.ready`.
+
+### Investigar a queda nos logs da aplicação
+
+No terminal do laboratório, acompanhe `docker logs --since 10m -f filalab`. Substitua `filalab` pelo nome do contêiner da aplicação. Mesmo sem tráfego HTTP, o monitor registra `mongodb.unavailable` quando detecta que perdeu o acesso. Leia `message` e `action` para identificar o que aconteceu e por onde começar a verificação.
+
+Em um `http.request` com `status_code=503`, procure `dependency=mongodb` e o `request_id` da chamada. O campo `failure_source=request` indica que a operação da requisição falhou no driver. Com `failure_source=monitor`, a API recusou a chamada e os detalhes descrevem a última verificação do banco. Na recuperação, `mongodb.ready` traz `recovered=true` e a duração observada em `elapsed_ms`. No Graylog, pesquise `service:filalab AND dependency:mongodb`.
 
 ## Primeiro exercício
 

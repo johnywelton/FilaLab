@@ -7,6 +7,13 @@ from pymongo.errors import PyMongoError
 from werkzeug.exceptions import HTTPException
 
 from .storage import CATEGORIES, SCENARIOS, STATUSES, Conflict
+from .telemetry import mongo_failure_reason
+
+
+MONGO_OPERATIONS_BY_ENDPOINT = {
+    "summary": "summary", "tickets": "list_recent", "create": "create",
+    "detail": "get", "retry": "retry",
+}
 
 
 def valid_uuid(value):
@@ -16,13 +23,18 @@ def valid_uuid(value):
         return False
 
 
-def create_app(store, telemetry, draining=None, initialized=None):
+def create_app(store, telemetry, draining=None, initialized=None, unavailable_diagnostic=None):
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 4096
 
     def unavailable():
-        return ((draining is not None and draining.is_set())
-                or (initialized is not None and not initialized.is_set()))
+        if unavailable_diagnostic is not None:
+            return unavailable_diagnostic()
+        if draining is not None and draining.is_set():
+            return {"reason": "app_draining"}
+        if initialized is not None and not initialized.is_set():
+            return {"reason": "app_starting"}
+        return None
 
     def error(message, status):
         return jsonify(error=message, request_id=g.request_id), status
@@ -32,8 +44,13 @@ def create_app(store, telemetry, draining=None, initialized=None):
         incoming_id = request.headers.get("X-Request-ID")
         g.request_id = incoming_id if valid_uuid(incoming_id) else str(uuid4())
         g.started_at = monotonic()
-        if request.path.startswith("/api/") and unavailable():
-            return error("A fila está temporariamente indisponível. Tente novamente em instantes.", 503)
+        if request.path.startswith("/api/"):
+            cause = unavailable()
+            if cause is not None:
+                g.failure_fields = dict(cause)
+                if cause.get("dependency") == "mongodb":
+                    g.failure_fields["failure_source"] = "monitor"
+                return error("A fila está temporariamente indisponível. Tente novamente em instantes.", 503)
 
     @app.after_request
     def end_request(response):
@@ -52,7 +69,8 @@ def create_app(store, telemetry, draining=None, initialized=None):
             telemetry.http(request.method, route, response.status_code, seconds)
             level = "error" if response.status_code >= 500 else "warning" if response.status_code >= 400 else "info"
             telemetry.event(level, "http.request", request_id=g.request_id, method=request.method,
-                            route=route, status_code=response.status_code, duration_ms=seconds * 1000)
+                            route=route, status_code=response.status_code, duration_ms=seconds * 1000,
+                            **getattr(g, "failure_fields", {}))
         return response
 
     @app.get("/")
@@ -65,7 +83,7 @@ def create_app(store, telemetry, draining=None, initialized=None):
 
     @app.get("/health/ready")
     def ready():
-        if unavailable():
+        if unavailable() is not None:
             return jsonify(status="not_ready"), 503
         try:
             up = store.ping()
@@ -122,7 +140,12 @@ def create_app(store, telemetry, draining=None, initialized=None):
         return error(str(exc), 409)
 
     @app.errorhandler(PyMongoError)
-    def database_error(_exc):
+    def database_error(exc):
+        g.failure_fields = {
+            "dependency": "mongodb", "failure_source": "request",
+            "operation": MONGO_OPERATIONS_BY_ENDPOINT.get(request.endpoint, "other"),
+            "reason": mongo_failure_reason(exc), "error_type": type(exc).__name__,
+        }
         return error("Não foi possível consultar o MongoDB. Tente novamente em instantes.", 503)
 
     @app.errorhandler(HTTPException)

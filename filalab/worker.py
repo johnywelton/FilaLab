@@ -3,6 +3,7 @@ from time import monotonic
 
 from pymongo.errors import PyMongoError
 
+from .telemetry import mongo_failure_reason
 
 # Esperas simulam trabalho de um sistema externo sem consumir CPU.
 PROFILES = {
@@ -60,21 +61,24 @@ class Worker:
         while not self._stopping.is_set():
             try:
                 worked = self.run_once()
-            except PyMongoError:
+            except PyMongoError as exc:
                 event = "worker.mongo_unavailable"
+                fields = {"dependency": "mongodb", "reason": mongo_failure_reason(exc),
+                          "error_type": type(exc).__name__}
             except Exception:
                 # Não emitir texto da exceção: o driver pode incluir dados de conexão.
                 event = "worker.internal_error"
+                fields = {}
             else:
                 if error_event == "worker.mongo_unavailable":
-                    self.telemetry.event("info", "worker.mongo_recovered")
+                    self.telemetry.event("info", "worker.mongo_recovered", dependency="mongodb")
                 error_event = None
                 delay = 0.5
                 if not worked:
                     self._stopping.wait(0.5)
                 continue
             if error_event != event:
-                self.telemetry.event("error", event)
+                self.telemetry.event("error", event, **fields)
             error_event = event
             self._stopping.wait(delay)
             delay = min(delay * 2, 8)

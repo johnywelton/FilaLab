@@ -1,14 +1,18 @@
 import io
 import json
+import socket
 import unittest
 from contextlib import redirect_stdout
 from unittest.mock import patch
 from uuid import uuid4
 
 from prometheus_client.parser import text_string_to_metric_families
-from pymongo.errors import ConnectionFailure
+from pymongo.errors import (
+    AutoReconnect, ConnectionFailure, NetworkTimeout, OperationFailure,
+    ServerSelectionTimeoutError, WaitQueueTimeoutError,
+)
 
-from filalab.telemetry import Telemetry
+from filalab.telemetry import Telemetry, _GelfSender, mongo_failure_reason
 
 
 class TelemetryTests(unittest.TestCase):
@@ -69,3 +73,47 @@ class TelemetryTests(unittest.TestCase):
         self.assertIn("timestamp", entry)
         self.assertNotIn("segredo-de-teste", stream.getvalue())
         self.assertNotIn("mongodb://", stream.getvalue())
+
+    def test_mongo_diagnosis_only_asserts_what_the_driver_observed(self):
+        dns = AutoReconnect("não foi possível estabelecer a conexão")
+        dns.__cause__ = socket.gaierror(socket.EAI_AGAIN, "falha no DNS")
+        cases = [
+            (dns, "dns_failure"),
+            (ServerSelectionTimeoutError("mongo:27017: [Errno 111] Connection refused"), "connection_refused"),
+            (ServerSelectionTimeoutError("No primary available for writes"), "server_selection_timeout"),
+            (NetworkTimeout("timed out"), "network_timeout"),
+            (WaitQueueTimeoutError("pool busy"), "pool_timeout"),
+            (OperationFailure("auth", 18), "authentication_failed"),
+            (OperationFailure("denied", 13), "authorization_denied"),
+            (OperationFailure("other", 2), "operation_failed"),
+            (ConnectionFailure("disconnected"), "connection_lost"),
+        ]
+        for exc, expected in cases:
+            with self.subTest(reason=expected):
+                self.assertEqual(mongo_failure_reason(exc), expected)
+
+    def test_dependency_incident_has_the_same_readable_diagnosis_on_stdout_and_gelf(self):
+        stream = io.StringIO()
+        secret = "mongodb://admin:segredo-sintetico@mongo:27017/"
+        exc = ServerSelectionTimeoutError(f"Falha {secret} [Errno 111] Connection refused")
+        with redirect_stdout(stream):
+            self.telemetry.event("error", "mongodb.unavailable", dependency="mongodb",
+                                 operation="ping", reason=mongo_failure_reason(exc),
+                                 error_type=type(exc).__name__, uri=secret, message=str(exc), action=str(exc))
+            self.telemetry.event("info", "mongodb.ready", dependency="mongodb", recovered=True, elapsed_ms=3200)
+        down, up = [json.loads(line) for line in stream.getvalue().splitlines()]
+        self.assertIn("MongoDB indisponível", stream.getvalue())
+        self.assertIn("conexão foi recusada", down["message"])
+        self.assertIn("porta", down["action"])
+        self.assertEqual(down["reason"], "connection_refused")
+        self.assertEqual(down["operation"], "ping")
+        self.assertEqual(down["error_type"], "ServerSelectionTimeoutError")
+        self.assertNotIn("segredo-sintetico", stream.getvalue())
+        packet = json.loads(_GelfSender._payload(down, 1))
+        self.assertEqual(packet["short_message"], down["message"])
+        self.assertEqual(packet["_action"], down["action"])
+        self.assertEqual(packet["_dependency"], "mongodb")
+        self.assertEqual(packet["_event"], "mongodb.unavailable")
+        self.assertNotIn("segredo-sintetico", json.dumps(packet))
+        self.assertIn("recuperou", up["message"])
+        self.assertEqual(up["elapsed_ms"], 3200)

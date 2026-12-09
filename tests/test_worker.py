@@ -52,3 +52,7 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(store.finish.call_args.args[:2], (job, "concluida"))
         self.assertEqual([call.args for call in worker.telemetry.event.call_args_list],
                          [("error", "worker.mongo_unavailable"), ("info", "worker.mongo_recovered")])
+        failure, recovery = worker.telemetry.event.call_args_list
+        self.assertEqual(failure.kwargs, {"dependency": "mongodb", "reason": "connection_lost",
+                                          "error_type": "AutoReconnect"})
+        self.assertEqual(recovery.kwargs, {"dependency": "mongodb"})
