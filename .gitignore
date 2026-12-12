@@ -1,0 +1,30 @@
+# Ambiente Python e bytecode
+.venv/
+venv/
+__pycache__/
+*.py[co]
+
+# Testes, cobertura e empacotamento
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+/build/
+/dist/
+*.egg-info/
+
+# Configuração e logs locais
+.env
+.env.*
+!.env.example
+!.env.template
+*.log
+
+# Arquivos de entrada dos Secrets e certificados do FilaLab
+/Infraestrutura/credenciais/acesso-web/htpasswd
+/Infraestrutura/credenciais/mongodb-senha/password
+/Infraestrutura/credenciais/mongodb-uri/uri
+/Infraestrutura/credenciais/tls-*/tls.crt
+/Infraestrutura/credenciais/tls-*/tls.key
+/Infraestrutura/credenciais/ca-*/ca.crt
