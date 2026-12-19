@@ -3,8 +3,8 @@
 import os
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
 from datetime import datetime, timedelta, timezone
+from threading import Barrier
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -68,6 +68,32 @@ class MongoWorkflowTests(unittest.TestCase):
         self.assertEqual(self.store.summary()["total"], 1)
         with self.assertRaises(Conflict):
             self.store.create("cadastro", "normal", str(uuid4()), key=key)
+
+    def test_five_workers_reserve_distinct_tickets_and_finish_each_once(self):
+        workers = [Worker(self.store, self.telemetry) for _ in range(5)]
+        tickets = {self.create()["id"] for _ in workers}
+        finish = self.store.finish
+
+        def check_reservations():
+            processing = self.store.list_recent("em_processamento")
+            self.assertEqual({ticket["id"] for ticket in processing}, tickets)
+            self.assertIsNone(self.store.claim())
+
+        # A primeira finalização só pode ocorrer com todas as reservas ativas.
+        reserved = Barrier(len(workers), action=check_reservations, timeout=10)
+
+        def finish_together(*args):
+            reserved.wait()
+            return finish(*args)
+
+        with patch.object(self.store, "finish", new=finish_together), \
+             ThreadPoolExecutor(max_workers=len(workers)) as pool:
+            tasks = [pool.submit(worker.run_once) for worker in workers]
+            self.assertTrue(all(task.result() for task in tasks))
+        for ticket_id in tickets:
+            ticket = self.store.get(ticket_id)
+            self.assertEqual([event["status"] for event in ticket["history"]],
+                             ["na_fila", "em_processamento", "concluida"])
 
     def test_recovered_lease_fences_stale_worker(self):
         ticket = self.create()

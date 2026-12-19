@@ -27,6 +27,11 @@ let live = true;
 let syncState = "connecting";
 let lastSyncTime = null;
 let pendingRead = null;
+const pageSize = 10;
+const shareFormat = new Intl.NumberFormat("pt-BR", { style: "percent", maximumFractionDigits: 1 });
+const rateFormat = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 2 });
+let recentTickets = [];
+let currentPage = 0;
 let listSignature = null;
 let selectedId = null;
 let detailVersion = 0;
@@ -34,14 +39,12 @@ let detailSignature = null;
 let retrying = false;
 let draft = null;
 let batch = null;
-let batchRunning = false;
-let stopRequested = false;
 let labRead = null;
 let activeIncident = null;
 let incidentKnown = false;
 let incidentChanging = false;
 const incidentKinds = {
-  worker_pausado: "Worker pausado",
+  worker_pausado: "Workers pausados",
   mongo_lento: "Latência no MongoDB"
 };
 const percent = new Intl.NumberFormat("pt-BR", { style: "percent", maximumFractionDigits: 2 });
@@ -127,35 +130,144 @@ function timestamp(value, full = false) {
   return node;
 }
 
-function renderList(items) {
-  const signature = JSON.stringify([$("status-filter").value, items.map((item) => [item.id, item.status, item.updated_at])]);
-  if (listSignature === signature) return;
-  listSignature = signature;
+function formatEta(seconds) {
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  const rest = seconds % 60;
+  if (hours >= 24) return Math.floor(hours / 24) + " d" + (hours % 24 ? " " + hours % 24 + " h" : "");
+  if (hours) return hours + " h" + (minutes ? " " + minutes + " min" : "");
+  if (minutes) return minutes + " min" + (rest ? " " + rest + " s" : "");
+  return rest + " s";
+}
+
+function renderProcessing(sample) {
+  const workers = sample?.workers;
+  const hasRate = Number.isFinite(sample?.per_second);
+  $("workers-active").textContent = workers ? String(workers.active) : "—";
+  $("workers-capacity").textContent = workers ? "/ " + workers.configured : "";
+  $("workers-detail").textContent = workers
+    ? workers.busy + (workers.busy === 1 ? " ocupado" : " ocupados") + " · " +
+      workers.instances + (workers.instances === 1 ? " instância" : " instâncias")
+    : "Sem amostra recente";
+  $("processing-rate").textContent = hasRate ? rateFormat.format(sample.per_second) : "—";
+  $("processing-detail").textContent = hasRate
+    ? "Média dos últimos " + sample.window_seconds + " s" : "Sem amostra recente";
+
+  let eta = "—";
+  let detail = "Estimativa indisponível";
+  if (sample?.eta_seconds === 0) {
+    eta = "Fila vazia";
+    detail = "Sem itens pendentes";
+  } else if (sample?.paused) {
+    eta = "Pausada";
+    detail = "Aguardando retomada";
+  } else if (workers?.active === 0) {
+    detail = "Nenhum worker ativo";
+  } else if (sample?.eta_seconds > 0) {
+    eta = formatEta(sample.eta_seconds);
+    detail = "Sem novas entradas";
+  } else if (sample?.per_second === 0) {
+    detail = "Sem finalizações recentes";
+  }
+  $("queue-eta").textContent = eta;
+  $("queue-eta-detail").textContent = detail;
+}
+
+function renderSummary(summary) {
+  renderProcessing(summary.processing);
+  const { counts } = summary;
+  const total = summary.total ?? Object.values(counts).reduce((sum, n) => sum + n, 0);
+  $("n-total").textContent = total.toLocaleString("pt-BR");
+  $("show-all").dataset.long = String(total >= 10000);
+  for (const key of Object.keys(statuses)) {
+    const value = counts[key] ?? 0;
+    const share = total ? value / total : 0;
+    const count = $("n-" + key);
+    count.textContent = value.toLocaleString("pt-BR");
+    count.dataset.long = String(value >= 1000);
+    $("share-" + key).textContent = total ? shareFormat.format(share) : "";
+    $("bar-" + key).style.width = (share * 100) + "%";
+  }
+}
+
+function ticketRow(ticket) {
+  const row = element("tr");
+  row.dataset.ticket = ticket.id;
+  const button = element("button", protocol(ticket.id), "ticket-link");
+  button.type = "button";
+  button.dataset.ticket = ticket.id;
+  button.setAttribute("aria-label", "Ver histórico do protocolo " + protocol(ticket.id));
+  const linkCell = element("td");
+  linkCell.append(button);
+
+  const category = element("span", undefined, "category-name");
+  if (Object.hasOwn(categories, ticket.category)) {
+    category.append($("icon-" + ticket.category).content.cloneNode(true));
+  }
+  category.append(categories[ticket.category] || ticket.category);
+  const categoryCell = element("td");
+  categoryCell.append(category);
+  const stateCell = element("td");
+  stateCell.append(badge(ticket.status));
+  const timeCell = element("td");
+  timeCell.append(timestamp(ticket.created_at));
+  const arrowCell = element("td");
+  arrowCell.append($("icon-detail").content.cloneNode(true));
+  row.append(linkCell, categoryCell, element("td", scenarios[ticket.scenario] || "—"),
+    stateCell, element("td", String(ticket.attempt ?? "—")), timeCell, arrowCell);
+  return { row, button };
+}
+
+function renderList() {
+  const query = $("ticket-search").value.trim().replace(/^#/, "").toLowerCase();
+  const items = query ? recentTickets.filter(({ id }) => {
+    const searchId = query.length <= 8 ? id.slice(-8) : id;
+    return searchId.toLowerCase().includes(query);
+  }) : recentTickets;
+  const pageCount = Math.ceil(items.length / pageSize);
+  currentPage = Math.max(0, Math.min(currentPage, pageCount - 1));
+  const start = currentPage * pageSize;
+  const page = items.slice(start, start + pageSize);
   const focusedTicket = document.activeElement?.dataset.ticket;
   const body = document.createDocumentFragment();
   let nextFocus;
-  items.forEach((ticket) => {
-    const row = element("tr");
-    const button = element("button", protocol(ticket.id), "ticket-link");
-    button.type = "button";
-    button.dataset.ticket = ticket.id;
-    button.setAttribute("aria-label", "Ver histórico do protocolo " + protocol(ticket.id));
-    const linkCell = element("td");
-    linkCell.append(button);
-    if (ticket.id === focusedTicket) nextFocus = button;
-    const stateCell = element("td");
-    stateCell.append(badge(ticket.status));
-    const timeCell = element("td");
-    timeCell.append(timestamp(ticket.created_at));
-    row.append(linkCell, element("td", categories[ticket.category] || ticket.category), stateCell, timeCell);
+  for (const ticket of page) {
+    const { row, button } = ticketRow(ticket);
     body.append(row);
-  });
+    if (ticket.id === focusedTicket) nextFocus = button;
+  }
   $("tickets").replaceChildren(body);
   nextFocus?.focus({ preventScroll: true });
   $("empty-queue").hidden = items.length > 0;
   const filtered = Boolean($("status-filter").value);
-  $("empty-title").textContent = filtered ? "Nenhuma solicitação nesta situação" : "A fila ainda está vazia";
-  $("empty-description").textContent = filtered ? "Escolha outra situação para ver mais protocolos." : "Crie uma solicitação para acompanhar a primeira tentativa.";
+  $("clear-filters").hidden = !query && !filtered;
+  $("empty-lab").hidden = Boolean(query || filtered);
+  if (query) {
+    $("empty-title").textContent = "Protocolo não encontrado";
+    $("empty-description").textContent = "A busca considera os 50 protocolos mais recentes da lista selecionada.";
+  } else if (filtered) {
+    $("empty-title").textContent = "Nenhuma solicitação nesta situação";
+    $("empty-description").textContent = "Escolha outra situação para ver mais protocolos.";
+  } else {
+    $("empty-title").textContent = "A fila está vazia";
+    $("empty-description").textContent = "Crie uma solicitação para acompanhar o processamento.";
+  }
+
+  const size = recentTickets.length;
+  const scope = size === 50 ? "Últimas 50 solicitações" : size + (size === 1 ? " registro" : " registros");
+  $("total-count").textContent = query ? items.length + " de " + size + " na busca" : scope;
+  $("pagination").hidden = pageCount <= 1;
+  $("page-range").textContent = items.length ? (start + 1) + "–" + (start + page.length) + " de " + items.length : "";
+  $("previous-page").disabled = currentPage === 0;
+  $("next-page").disabled = currentPage + 1 >= pageCount;
+}
+
+function updateList(items) {
+  const signature = JSON.stringify(items.map((item) => [item.id, item.status, item.updated_at]));
+  if (listSignature === signature) return;
+  listSignature = signature;
+  recentTickets = items;
+  renderList();
 }
 
 function inLab() {
@@ -178,6 +290,7 @@ async function refresh(force = false) {
   pendingRead?.abort();
   const controller = new AbortController();
   pendingRead = controller;
+  if (force) $("refresh").setAttribute("aria-busy", "true");
   const options = { signal: controller.signal };
   const status = $("status-filter").value;
   const query = status ? "?status=" + encodeURIComponent(status) : "";
@@ -187,14 +300,8 @@ async function refresh(force = false) {
       inLab() ? null : api("/api/solicitacoes" + query, options)
     ]);
     if (pendingRead !== controller) return;
-    Object.keys(statuses).forEach((key) => {
-      $("n-" + key).textContent = (summary.counts[key] ?? 0).toLocaleString("pt-BR");
-    });
-    if (page) {
-      renderList(page.items);
-      $("total-count").textContent = page.items.length + " em exibição · " +
-        summary.total.toLocaleString("pt-BR") + " no total";
-    }
+    renderSummary(summary);
+    if (page) updateList(page.items);
     lastSyncTime = timeFormat.format(new Date());
     showSync("online");
     message("load-error", "");
@@ -205,15 +312,19 @@ async function refresh(force = false) {
     if (batch?.waiting && live && !document.hidden) sendBatch();
   } catch (error) {
     if (pendingRead !== controller || error.name === "AbortError") return;
+    renderProcessing(null);
     showSync("offline");
     if (listSignature === null) {
       $("empty-title").textContent = "Aguardando dados da fila";
       $("total-count").textContent = "Consulta indisponível";
     }
-    const reason = error.transient ? "O painel tenta novamente enquanto a atualização ao vivo está ativa." : error.message;
+    const reason = error.transient ? "Use Atualizar para tentar novamente ou deixe a atualização ao vivo ativa." : error.message;
     message("load-error", "Os dados da fila não foram atualizados. " + reason, true);
   } finally {
-    if (pendingRead === controller) pendingRead = null;
+    if (pendingRead === controller) {
+      pendingRead = null;
+      $("refresh").removeAttribute("aria-busy");
+    }
   }
 }
 
@@ -315,52 +426,86 @@ $("incident-form").addEventListener("submit", (event) => {
   return changeIncident(false);
 });
 $("incident-stop").addEventListener("click", () => changeIncident(true));
-$("lab-refresh").addEventListener("click", () => {
-  refresh(true);
-  return refreshLab(true);
-});
 
 function selectView() {
   const lab = inLab();
   $("queue-view").hidden = lab;
   $("lab-view").hidden = !lab;
+  $("open-create").hidden = lab;
   const current = lab ? "nav-lab" : "nav-queue";
   ["nav-queue", "nav-lab"].forEach((id) => {
     if (id === current) $(id).setAttribute("aria-current", "page");
     else $(id).removeAttribute("aria-current");
   });
-  $("section-name").textContent = lab ? "Laboratório" : "Fila";
   $("page-title").textContent = lab ? "Laboratório de tráfego" : "Central de solicitações";
-  $("page-intro").textContent = lab ? "Experimente perfis de carga e observe os sinais de cada execução." :
-    "Acompanhe o caminho de cada solicitação, da entrada ao resultado.";
   document.title = $("page-title").textContent + " · FilaLab";
+  updateMetricSelection();
   refresh(true);
   if (lab) refreshLab(true);
   else labRead?.abort();
 }
 
-$("open-dlq").addEventListener("click", () => {
-  $("status-filter").value = "dlq";
-  clearFilteredList();
-  if (inLab()) location.hash = "#fila";
-  else {
-    refresh(true);
-    $("status-filter").focus();
+function updateMetricSelection() {
+  for (const button of $("metrics").children) {
+    const active = !inLab() && button.dataset.status === $("status-filter").value;
+    button.setAttribute("aria-pressed", String(active));
   }
-});
+}
 
-function clearFilteredList() {
-  $("tickets").replaceChildren();
+function filterQueue(status) {
+  $("status-filter").value = status;
+  if (inLab()) $("ticket-search").value = "";
+  recentTickets = [];
+  currentPage = 0;
   listSignature = null;
-  $("empty-title").textContent = "Consultando a situação selecionada…";
+  $("tickets").replaceChildren();
+  $("total-count").textContent = "Carregando solicitações…";
+  $("empty-title").textContent = "Consultando a fila…";
   $("empty-description").textContent = "";
   $("empty-queue").hidden = false;
+  $("clear-filters").hidden = true;
+  $("empty-lab").hidden = true;
+  $("pagination").hidden = true;
+  updateMetricSelection();
+  if (inLab()) location.hash = "#fila";
+  else refresh(true);
 }
-$("status-filter").addEventListener("change", () => {
-  clearFilteredList();
-  refresh(true);
+
+$("metrics").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-status]");
+  if (!button) return;
+  const status = button.dataset.status;
+  filterQueue(!inLab() && status === $("status-filter").value ? "" : status);
 });
-$("refresh").addEventListener("click", () => refresh(true));
+$("show-all").addEventListener("click", () => {
+  $("ticket-search").value = "";
+  filterQueue("");
+  if (!inLab()) $("feed-title").focus();
+});
+$("clear-filters").addEventListener("click", () => {
+  $("ticket-search").value = "";
+  filterQueue("");
+  $("ticket-search").focus();
+});
+$("status-filter").addEventListener("change", () => filterQueue($("status-filter").value));
+$("ticket-search").addEventListener("input", () => {
+  currentPage = 0;
+  if (listSignature !== null) renderList();
+});
+
+function turnPage(offset) {
+  currentPage += offset;
+  renderList();
+  $("feed-title").focus();
+}
+
+$("previous-page").addEventListener("click", () => turnPage(-1));
+$("next-page").addEventListener("click", () => turnPage(1));
+$("refresh").addEventListener("click", () => {
+  refresh(true);
+  if (inLab()) refreshLab(true);
+});
+
 $("sync-toggle").addEventListener("click", () => {
   live = !live;
   showSync(syncState);
@@ -377,29 +522,58 @@ window.addEventListener("online", updateVisible);
 document.addEventListener("visibilitychange", updateVisible);
 window.setInterval(updateVisible, 5000);
 
+let confirmationTimer;
+function hideConfirmation() {
+  clearTimeout(confirmationTimer);
+  $("created").hidden = true;
+}
+
+function showConfirmation(text, failed = false) {
+  clearTimeout(confirmationTimer);
+  $("created").dataset.result = failed ? "error" : "success";
+  $("created-text").textContent = text;
+  $("created").hidden = false;
+  if (!failed) confirmationTimer = setTimeout(hideConfirmation, 5500);
+}
+
+$("dismiss-created").addEventListener("click", hideConfirmation);
+$("open-create").addEventListener("click", () => {
+  hideConfirmation();
+  $("create-dialog").showModal();
+});
+$("close-create").addEventListener("click", () => $("create-dialog").close());
+$("cancel-create").addEventListener("click", () => $("create-dialog").close());
+
 $("scenario").addEventListener("change", () => {
   $("scenario-hint").textContent = scenarioHints[$("scenario").value];
 });
 $("create-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   if ($("create-submit").disabled) return;
-  const category = $("category").value;
+  const category = $("create-form").elements.category.value;
   const scenario = $("scenario").value;
   if (!draft || draft.category !== category || draft.scenario !== scenario) {
     draft = { category, scenario, key: uuid() };
   }
   draft.waiting = false;
   $("create-submit").disabled = true;
+  $("cancel-create").textContent = "Fechar";
   message("create-message", "Enviando solicitação…");
   try {
     const ticket = await createTicket(category, scenario, draft.key);
     draft = null;
-    message("create-message", "Solicitação " + protocol(ticket.id) + " registrada.");
-    await refresh(true);
+    message("create-message", "");
+    $("create-dialog").close();
+    showConfirmation("Solicitação " + protocol(ticket.id) + " registrada.");
+    refresh(true);
   } catch (error) {
     draft.waiting = error.transient;
     message("create-message", error.message, true);
+    if (!$("create-dialog").open) {
+      showConfirmation("Envio sem confirmação. Abra Nova solicitação para revisar.", true);
+    }
   } finally {
+    $("cancel-create").textContent = "Cancelar";
     $("create-submit").disabled = false;
   }
 });
@@ -567,85 +741,178 @@ $("retry").addEventListener("click", async () => {
   }
 });
 
-function resetBatch() {
-  batch = null;
-  $("run-batch").firstChild.textContent = "Iniciar lote ";
+const batchFields = ["lab-size", "lab-concurrency", "lab-custom-size", "lab-profile"];
+const batchNumbers = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 1 });
+
+function batchSettings() {
+  const preset = $("lab-size").value;
+  const size = Number(preset === "custom" ? $("lab-custom-size").value : preset);
+  const profile = $("lab-profile").value;
+  const intensity = $("lab-concurrency").value;
+  if (!Number.isInteger(size) || size < 1 || size > 10000) return null;
+  if (profile !== "misto" && !Object.hasOwn(scenarios, profile)) return null;
+  if (!["auto", "1", "5", "10", "20", "50"].includes(intensity)) return null;
+
+  const automatic = size <= 12 ? 1 : size <= 100 ? 5 : size <= 500 ? 10 : 20;
+  const concurrency = Math.min(size, intensity === "auto" ? automatic : Number(intensity));
+  return { size, profile, concurrency, paced: intensity === "auto" && size <= 12 };
+}
+
+function batchControls() {
+  const custom = $("lab-size").value === "custom";
+  $("custom-size-field").hidden = !custom;
+  for (const id of batchFields) {
+    $(id).disabled = Boolean(batch) || (id === "lab-custom-size" && !custom);
+  }
+  $("run-batch").disabled = Boolean(batch?.running);
+  $("run-batch").firstChild.textContent = batch && !batch.running ? "Retomar lote " : "Iniciar lote ";
+  $("stop-batch").hidden = !batch;
+  $("stop-batch").disabled = Boolean(batch?.stopped);
+}
+
+function previewBatch() {
+  if (batch) return;
+  batchControls();
   $("progress-block").hidden = true;
   message("batch-message", "");
   const profile = $("lab-profile").value;
   $("lab-preview").textContent = profile === "misto"
     ? "O perfil misto alterna solicitações normais, lentas e com falha."
     : scenarioHints[profile];
-}
-$("lab-size").addEventListener("change", resetBatch);
-$("lab-profile").addEventListener("change", resetBatch);
-$("stop-batch").addEventListener("click", () => {
-  stopRequested = true;
-  if (!batchRunning && batch) {
-    const result = batch.sent + " de " + batch.keys.length + " solicitações confirmadas.";
-    resetBatch();
-    $("stop-batch").hidden = true;
-    ["lab-size", "lab-profile"].forEach((id) => { $(id).disabled = false; });
-    message("batch-message", "Lote interrompido. " + result);
+  const settings = batchSettings();
+  $("load-warning").hidden = !settings || (settings.size < 1000 && settings.concurrency < 20);
+  if (!settings) {
+    $("load-preview").textContent = "Escolha uma quantidade inteira entre 1 e 10.000.";
     return;
   }
+  const { size, concurrency, paced } = settings;
+  const volume = size === 1 ? "1 solicitação" : batchNumbers.format(size) + " solicitações";
+  const mode = concurrency === 1 ? "1 por vez" : "até " + concurrency + " simultâneas";
+  $("load-preview").textContent = volume + " · " + mode +
+    (paced && size > 1 ? " · intervalo de 350 ms" : "");
+}
+for (const id of batchFields) {
+  $(id).addEventListener(id === "lab-custom-size" ? "input" : "change", previewBatch);
+}
+previewBatch();
+
+function showBatchProgress(run, elapsed) {
+  $("batch-progress").value = run.sent;
+  $("batch-count").textContent = batchNumbers.format(run.sent) + " / " + batchNumbers.format(run.size);
+  $("batch-rate").textContent = elapsed > 0
+    ? "Média de " + batchNumbers.format(run.sent * 1000 / elapsed) + " por segundo" : "";
+}
+
+function finishBatch(run) {
+  batch = null;
+  batchControls();
+  message("batch-message", run.sent === run.size
+    ? "Lote enviado. Acompanhe o processamento na fila."
+    : "Lote interrompido. Os protocolos já criados foram mantidos.");
+}
+
+$("stop-batch").addEventListener("click", () => {
+  if (!batch) return;
+  if (!batch.running) {
+    finishBatch(batch);
+    return;
+  }
+  batch.stopped = true;
   $("stop-batch").disabled = true;
-  message("batch-message", "Interrompendo após o envio em andamento…");
+  message("batch-message", "Interrompendo o lote. Aguardando os envios em andamento…");
 });
+
 $("lab-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  if (batchRunning) return;
-  const size = Number($("lab-size").value);
-  const profile = $("lab-profile").value;
-  if (![3, 6, 12].includes(size) || !(profile === "misto" || Object.hasOwn(scenarios, profile))) return;
-  if (!batch) batch = { sent: 0, profile, keys: Array.from({ length: size }, uuid) };
+  if (!batch) {
+    const settings = batchSettings();
+    if (!settings) {
+      message("batch-message", "Revise o tamanho do lote, os envios simultâneos e o perfil.", true);
+      return;
+    }
+    batch = { ...settings, sent: 0, next: 0, retries: [], elapsed: 0 };
+  }
   return sendBatch();
 });
 
 async function sendBatch() {
-  if (!batch || batchRunning) return;
+  if (!batch || batch.running) return;
   const run = batch;
-  const size = run.keys.length;
   run.waiting = false;
-  const categoryOrder = Object.keys(categories);
-  batchRunning = true;
-  stopRequested = false;
-  ["lab-size", "lab-profile", "run-batch"].forEach((id) => { $(id).disabled = true; });
-  $("stop-batch").hidden = false;
-  $("stop-batch").disabled = false;
+  run.running = true;
+  batchControls();
+  message("batch-message", "");
   $("progress-block").hidden = false;
-  $("batch-progress").max = size;
-  $("batch-progress").value = run.sent;
-  try {
-    while (run.sent < size && !stopRequested) {
-      const index = run.sent;
-      const scenario = run.profile === "misto" ? mixedScenarios[index % mixedScenarios.length] : run.profile;
-      await createTicket(categoryOrder[index % categoryOrder.length], scenario, run.keys[index]);
+  $("batch-progress").max = run.size;
+  showBatchProgress(run, run.elapsed);
+
+  const categoryOrder = Object.keys(categories);
+  const started = performance.now();
+  let lastRender = started;
+  let failure = null;
+
+  // Cada envio reserva um índice antes de aguardar a rede. Só as falhas precisam
+  // manter a chave para uma retomada, mesmo com respostas fora de ordem.
+  async function sendNext() {
+    while (!run.stopped && !failure && (run.retries.length || run.next < run.size)) {
+      const item = run.retries.shift() ?? { index: run.next++, key: uuid() };
+      const category = categoryOrder[item.index % categoryOrder.length];
+      const scenario = run.profile === "misto" ? mixedScenarios[item.index % mixedScenarios.length] : run.profile;
+      try {
+        await createTicket(category, scenario, item.key);
+      } catch (error) {
+        run.retries.push(item);
+        if (!failure || failure.transient) failure = error;
+        return;
+      }
       run.sent++;
-      $("batch-progress").value = run.sent;
-      message("batch-message", run.sent + " de " + size + " solicitações confirmadas.");
-      if (run.sent < size && !stopRequested) await new Promise((resolve) => setTimeout(resolve, 350));
+      const now = performance.now();
+      if (now - lastRender >= 150) {
+        showBatchProgress(run, run.elapsed + now - started);
+        lastRender = now;
+      }
+      if (run.paced && run.sent < run.size && !run.stopped) {
+        await new Promise((resolve) => setTimeout(resolve, 350));
+      }
     }
-    batch = null;
-    const result = run.sent === size ? "Lote enviado." : "Lote interrompido.";
-    message("batch-message", result + " " + run.sent + " de " + size + " solicitações confirmadas.");
-  } catch (error) {
-    if (stopRequested) {
-      batch = null;
-      message("batch-message", "Lote interrompido. " + run.sent + " de " + size + " solicitações confirmadas.");
-    } else {
-      run.waiting = Boolean(error.transient);
-      const reason = run.waiting ? "Com a atualização ao vivo ativa, o envio continua quando a conexão voltar." : error.message;
-      message("batch-message", "Lote pausado após " + run.sent + " confirmações. " + reason, true);
-    }
-  } finally {
-    batchRunning = false;
-    ["lab-size", "lab-profile"].forEach((id) => { $(id).disabled = run.waiting; });
-    $("run-batch").disabled = false;
-    $("run-batch").firstChild.textContent = batch ? "Retomar lote " : "Iniciar lote ";
-    $("stop-batch").hidden = !run.waiting;
-    if (!run.waiting) await refresh(true);
   }
+
+  await Promise.all(Array.from({ length: run.concurrency }, sendNext));
+  run.elapsed += performance.now() - started;
+  run.running = false;
+  showBatchProgress(run, run.elapsed);
+  if (failure && !run.stopped) {
+    run.waiting = Boolean(failure.transient);
+    const reason = run.waiting ? "Com a atualização ao vivo ativa, o envio continua quando a conexão voltar." : failure.message;
+    message("batch-message", "Lote pausado. " + reason, true);
+    batchControls();
+  } else {
+    finishBatch(run);
+  }
+  if (!run.waiting) await refresh(true);
 }
+
+function setTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  const dark = theme === "dark";
+  $("theme-toggle").setAttribute("aria-pressed", String(dark));
+  $("theme-toggle").title = dark ? "Ativar tema claro" : "Ativar tema escuro";
+}
+
+try {
+  if (window.localStorage?.getItem("filalab-theme") === "dark") setTheme("dark");
+} catch {
+  // A navegação privada pode bloquear o armazenamento de preferências.
+}
+$("theme-toggle").addEventListener("click", () => {
+  const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  setTheme(theme);
+  try {
+    window.localStorage.setItem("filalab-theme", theme);
+  } catch {
+    // Com armazenamento bloqueado, a escolha vale para a página aberta.
+  }
+});
+
 showSync("connecting");
 selectView();

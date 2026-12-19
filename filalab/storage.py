@@ -5,9 +5,10 @@ from uuid import uuid4
 from bson import ObjectId
 from bson.errors import InvalidId
 from pymongo import ASCENDING, DESCENDING, IndexModel, ReturnDocument
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from .incidents import Incidents
+from .processing import WINDOW_SECONDS, WorkerPresence, processing_summary
 from .slo import measure_slo
 from .tracing import current_traceparent, public_trace
 
@@ -77,6 +78,7 @@ class Store:
         self.collection = db["tickets"]
         self.telemetry = telemetry
         self.incidents = Incidents(db, telemetry)
+        self.presence = WorkerPresence(db, telemetry)
 
     def ensure_indexes(self):
         with self.telemetry.db_operation("ensure_indexes"):
@@ -151,12 +153,33 @@ class Store:
 
     def summary(self):
         counts = dict.fromkeys(STATUSES, 0)
+        finished = 0
         with self.telemetry.db_operation("summary"):
             self.incidents.delay_read()
-            rows = self.collection.aggregate([{"$group": {"_id": "$status", "n": {"$sum": 1}}}])
+            now = _now()
+            recent = {"$and": [
+                {"$gt": ["$updated_at", now - timedelta(seconds=WINDOW_SECONDS)]},
+                {"$lte": ["$updated_at", now]},
+            ]}
+            # Reaproveita a leitura do resumo. Retentativas agendadas ainda estão na fila.
+            rows = self.collection.aggregate([{"$group": {
+                "_id": "$status", "n": {"$sum": 1},
+                "recent": {"$sum": {"$cond": [recent, 1, 0]}},
+            }}])
             for row in rows:
                 counts[row["_id"]] = row["n"]
-        return {"counts": counts, "total": sum(counts.values())}
+                if row["_id"] in ("concluida", "falhou", "dlq"):
+                    finished += row["recent"]
+        try:
+            workers = self.presence.totals()
+        except PyMongoError:
+            workers = None
+        try:
+            paused = self.incidents.worker_paused()
+        except PyMongoError:
+            paused = None
+        return {"counts": counts, "total": sum(counts.values()),
+                "processing": processing_summary(counts, finished, workers, paused)}
 
     def slo_snapshot(self):
         return measure_slo(self)

@@ -6,7 +6,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#13172f">
+  <meta name="theme-color" content="#f5f7fc">
   <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='brand.svg') }}">
   <title>FilaLab · Central de solicitações</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
@@ -17,107 +17,164 @@
   <header class="bar">
     <div class="shell top">
       <a class="brand" href="#fila" aria-label="FilaLab, início">
-        <img src="{{ url_for('static', filename='brand.svg') }}" width="36" height="36" alt="">
+        <img src="{{ url_for('static', filename='brand.svg') }}" width="34" height="34" alt="">
         <span>Fila<span class="brand-light">Lab</span></span>
       </a>
       <nav aria-label="Navegação principal">
-        <a id="nav-queue" href="#fila" aria-current="page">{{ icon('layers') }}Fila</a>
+        <a id="nav-queue" href="#fila" aria-current="page">{{ icon('dashboard') }}Fila</a>
         <a id="nav-lab" href="#laboratorio">{{ icon('lab') }}Laboratório</a>
       </nav>
-      <div class="sync">
-        <button type="button" id="sync-toggle" class="pill" aria-pressed="true" title="Pausar atualização automática"><i class="light" aria-hidden="true"></i><span>Conectando</span></button>
-        <small id="last-sync">Aguardando dados da fila</small>
+      <div class="utilities">
+        <button type="button" id="sync-toggle" aria-pressed="true" title="Pausar atualização automática">
+          <i class="light" aria-hidden="true"></i><span>Conectando</span>
+        </button>
+        <button type="button" class="icon-button" id="theme-toggle" title="Ativar tema escuro" aria-label="Tema escuro" aria-pressed="false">
+          {{ icon('moon') }}{{ icon('sun') }}
+        </button>
       </div>
     </div>
   </header>
   <main id="main" class="shell">
     <noscript>Ative o JavaScript para consultar a fila e criar solicitações.</noscript>
     <div class="page-head">
-      <div class="hero-copy">
-        <p class="crumb">Operações {{ icon('chevron') }} <span id="section-name">Fila</span></p>
+      <div>
         <h1 id="page-title">Central de solicitações</h1>
-        <p id="page-intro" class="intro">Acompanhe o caminho de cada solicitação, da entrada ao resultado.</p>
+        <p class="sync-time">{{ icon('clock') }}<span id="last-sync">Aguardando dados da fila</span></p>
+      </div>
+      <div class="actions">
+        <button class="ghost" id="refresh" type="button">{{ icon('refresh') }}Atualizar</button>
+        <button class="primary" id="open-create" type="button" aria-haspopup="dialog">{{ icon('plus') }}Nova solicitação</button>
       </div>
     </div>
     <p id="load-error" class="notice danger" role="alert" hidden></p>
-    <section class="overview" aria-labelledby="overview-title">
-      <h2 id="overview-title">Visão geral da fila</h2>
-      <div class="metrics">
-        <article class="metric queued">
-          <span class="metric-figure">{{ icon('layers') }}</span>
+
+    <section class="overview" aria-label="Visão geral da fila">
+      <button type="button" class="total" id="show-all" aria-controls="queue-view">
+        <span>Total de solicitações</span>
+        <strong id="n-total">—</strong>
+        <span class="show-label">Ver todas {{ icon('arrow') }}</span>
+      </button>
+      <div class="metrics panel" id="metrics" role="group" aria-label="Filtrar por situação">
+        <button type="button" class="metric queued" data-status="na_fila" aria-pressed="false">
+          <span class="metric-figure">{{ icon('clock') }}</span>
           <span class="metric-label">Na fila</span>
-          <strong id="n-na_fila">—</strong>
-        </article>
-        <article class="metric processing">
-          <span class="metric-figure">{{ icon('activity') }}</span>
-          <span class="metric-label">Em processamento</span>
-          <strong id="n-em_processamento">—</strong>
-        </article>
-        <article class="metric done">
+          <span class="metric-value"><strong id="n-na_fila">—</strong><small id="share-na_fila"></small></span>
+          <span class="metric-track" aria-hidden="true"><i id="bar-na_fila"></i></span>
+        </button>
+        <button type="button" class="metric processing" data-status="em_processamento" aria-pressed="false">
+          <span class="metric-figure">{{ icon('spinner') }}</span>
+          <span class="metric-label">Processando</span>
+          <span class="metric-value"><strong id="n-em_processamento">—</strong><small id="share-em_processamento"></small></span>
+          <span class="metric-track" aria-hidden="true"><i id="bar-em_processamento"></i></span>
+        </button>
+        <button type="button" class="metric done" data-status="concluida" aria-pressed="false">
           <span class="metric-figure">{{ icon('complete') }}</span>
           <span class="metric-label">Concluídas</span>
-          <strong id="n-concluida">—</strong>
-        </article>
-        <article class="metric failed">
+          <span class="metric-value"><strong id="n-concluida">—</strong><small id="share-concluida"></small></span>
+          <span class="metric-track" aria-hidden="true"><i id="bar-concluida"></i></span>
+        </button>
+        <button type="button" class="metric failed" data-status="falhou" aria-pressed="false">
           <span class="metric-figure">{{ icon('failure') }}</span>
           <span class="metric-label">Com falha</span>
-          <strong id="n-falhou">—</strong>
-        </article>
-        <button class="metric dead-letter" id="open-dlq" type="button" aria-label="Mostrar solicitações na fila de falhas definitivas">
+          <span class="metric-value"><strong id="n-falhou">—</strong><small id="share-falhou"></small></span>
+          <span class="metric-track" aria-hidden="true"><i id="bar-falhou"></i></span>
+        </button>
+        <button type="button" class="metric dead-letter" data-status="dlq" id="open-dlq" aria-pressed="false" title="Falhas definitivas">
           <span class="metric-figure">{{ icon('archive') }}</span>
-          <span class="metric-label">Na DLQ {{ icon('chevron') }}</span>
-          <strong id="n-dlq">—</strong>
+          <span class="metric-label">Na DLQ</span>
+          <span class="metric-value"><strong id="n-dlq">—</strong><small id="share-dlq"></small></span>
+          <span class="metric-track" aria-hidden="true"><i id="bar-dlq"></i></span>
         </button>
       </div>
     </section>
 
-    <section id="queue-view" class="content-grid" aria-label="Operação da fila">
-      <section class="panel feed" aria-labelledby="feed-title">
-        <div class="panel-header">
-          <div class="panel-heading">
-            <span class="panel-icon">{{ icon('list') }}</span>
-            <div>
-              <h2 id="feed-title">Solicitações recentes</h2>
-              <p class="muted" id="total-count">Carregando solicitações…</p>
-            </div>
-          </div>
-          <button class="ghost" id="refresh" type="button" title="Atualizar dados">{{ icon('refresh') }}Atualizar</button>
+    <dl class="panel operations" aria-label="Desempenho da fila">
+      <div class="done">
+        <dt><span class="metric-figure">{{ icon('cpu') }}</span>Workers ativos</dt>
+        <dd>
+          <strong id="workers-active">—</strong><span id="workers-capacity"></span>
+          <small id="workers-detail">Aguardando dados</small>
+        </dd>
+      </div>
+      <div class="processing">
+        <dt><span class="metric-figure">{{ icon('activity') }}</span>Processadas por segundo</dt>
+        <dd>
+          <strong id="processing-rate">—</strong>
+          <small id="processing-detail">Aguardando dados</small>
+        </dd>
+      </div>
+      <div class="queued">
+        <dt><span class="metric-figure">{{ icon('hourglass') }}</span>Tempo estimado para esvaziar</dt>
+        <dd>
+          <strong id="queue-eta">—</strong>
+          <small id="queue-eta-detail">Aguardando dados</small>
+        </dd>
+      </div>
+    </dl>
+
+    <section id="queue-view" class="panel feed" aria-labelledby="feed-title">
+      <div class="feed-toolbar">
+        <div>
+          <h2 id="feed-title" tabindex="-1">Solicitações recentes</h2>
+          <p class="muted" id="total-count">Carregando solicitações…</p>
         </div>
-        <div class="filters"><label for="status-filter">{{ icon('filter') }}Situação</label>
-          <select id="status-filter"><option value="">Todas as situações</option><option value="na_fila">Na fila</option><option value="em_processamento">Em processamento</option><option value="concluida">Concluída</option><option value="falhou">Com falha</option><option value="dlq">Falhas definitivas (DLQ)</option></select>
+        <div class="filters">
+          <label class="search-field">
+            {{ icon('search') }}
+            <input id="ticket-search" type="search" placeholder="Buscar protocolo" autocomplete="off"
+                   aria-label="Buscar protocolo nas solicitações recentes" aria-describedby="total-count">
+          </label>
+          <label class="status-field">
+            {{ icon('filter') }}
+            <select id="status-filter" aria-label="Filtrar por situação">
+              <option value="">Todas as situações</option>
+              <option value="na_fila">Na fila</option>
+              <option value="em_processamento">Em processamento</option>
+              <option value="concluida">Concluída</option>
+              <option value="falhou">Com falha</option>
+              <option value="dlq">Na DLQ</option>
+            </select>
+          </label>
         </div>
-        <div class="table-wrap">
-          <table><caption class="sr-only">Solicitações recentes, ordenadas por criação. Selecione um protocolo para ver o histórico.</caption>
-            <thead><tr><th scope="col">Protocolo</th><th scope="col">Categoria</th><th scope="col">Situação</th><th scope="col">Entrada</th></tr></thead>
-            <tbody id="tickets"></tbody>
-          </table>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <caption class="sr-only">Solicitações por ordem de entrada, da mais recente à mais antiga. Selecione o protocolo para ver o histórico.</caption>
+          <thead>
+            <tr>
+              <th scope="col">Protocolo</th>
+              <th scope="col">Categoria</th>
+              <th scope="col">Cenário</th>
+              <th scope="col">Situação</th>
+              <th scope="col">Tentativas</th>
+              <th scope="col" aria-sort="descending">Entrada {{ icon('down') }}</th>
+              <th scope="col"><span class="sr-only">Detalhes</span></th>
+            </tr>
+          </thead>
+          <tbody id="tickets"></tbody>
+        </table>
+      </div>
+      <div class="empty" id="empty-queue">
+        <img src="{{ url_for('static', filename='inbox.svg') }}" width="150" height="108" alt="">
+        <strong id="empty-title">Carregando solicitações…</strong>
+        <p id="empty-description"></p>
+        <button class="ghost" id="clear-filters" type="button" hidden>Limpar filtros</button>
+        <a id="empty-lab" class="text-link" href="#laboratorio" hidden>{{ icon('lab') }}Gerar um lote no laboratório {{ icon('arrow') }}</a>
+      </div>
+      <div class="pagination" id="pagination" hidden>
+        <span id="page-range" aria-live="polite"></span>
+        <div>
+          <button class="ghost" id="previous-page" type="button">{{ icon('chevron') }}Anterior</button>
+          <button class="ghost" id="next-page" type="button">Próxima{{ icon('chevron') }}</button>
         </div>
-        <div class="empty" id="empty-queue"><span class="empty-mark" aria-hidden="true"><i></i></span><strong id="empty-title">Carregando solicitações…</strong><p id="empty-description"></p></div>
-      </section>
-      <aside class="panel create" aria-labelledby="create-title">
-        <div class="panel-header">
-          <div class="panel-heading">
-            <span class="panel-icon">{{ icon('plus') }}</span>
-            <h2 id="create-title">Nova solicitação</h2>
-          </div>
-        </div>
-        <form id="create-form">
-          <label for="category">Categoria</label>
-          <select name="category" id="category"><option value="acesso">Acesso</option><option value="cadastro">Cadastro</option><option value="faturamento">Faturamento</option></select>
-          <label for="scenario">Cenário de processamento</label>
-          <select name="scenario" id="scenario" aria-describedby="scenario-hint"><option value="normal">Normal</option><option value="lento">Lento</option><option value="falha">Falha controlada</option><option value="transitoria">Falha transitória</option><option value="permanente">Falha permanente</option></select>
-          <div class="scenario-note">{{ icon('info') }}<p id="scenario-hint" class="hint">O worker processa a solicitação no tempo habitual.</p></div>
-          <button class="primary" id="create-submit" type="submit">Criar solicitação {{ icon('arrow') }}</button>
-          <p id="create-message" class="form-message" role="status" hidden></p>
-        </form>
-      </aside>
+      </div>
     </section>
 
     <section id="lab-view" class="content-grid lab-grid" aria-label="Laboratório de tráfego" hidden>
       <section class="panel lab-setup" aria-labelledby="incident-title">
         <div class="panel-header">
           <div class="panel-heading">
-            <span class="panel-icon">{{ icon('lab') }}</span>
+            <span class="panel-icon">{{ icon('alert') }}</span>
             <div>
               <h2 id="incident-title">Simular incidente</h2>
               <p class="muted">O efeito vale para todas as réplicas durante o período escolhido.</p>
@@ -126,14 +183,13 @@
         </div>
         <form id="incident-form">
           <div class="pair">
-            <div><label for="incident-kind">Incidente</label><select id="incident-kind" aria-describedby="incident-hint"><option value="worker_pausado">Pausar o worker</option><option value="mongo_lento">Adicionar latência ao MongoDB</option></select></div>
+            <div><label for="incident-kind">Incidente</label><select id="incident-kind" aria-describedby="incident-hint"><option value="worker_pausado">Pausar todos os workers</option><option value="mongo_lento">Adicionar latência ao MongoDB</option></select></div>
             <div><label for="incident-duration">Duração</label><select id="incident-duration"><option value="15">15 segundos</option><option value="30" selected>30 segundos</option><option value="60">1 minuto</option><option value="120">2 minutos</option></select></div>
           </div>
           <p class="hint" id="incident-hint">Novas solicitações continuam entrando. Trabalhos em andamento podem terminar.</p>
           <div class="lab-controls">
             <button class="primary" type="submit" id="incident-start" disabled>Iniciar incidente</button>
             <button class="ghost" type="button" id="incident-stop" hidden>Encerrar incidente</button>
-            <button class="ghost" type="button" id="lab-refresh">Atualizar</button>
           </div>
           <p class="hint" id="incident-state" role="status">Consultando o incidente atual…</p>
           <p class="form-message" id="incident-message" role="status" hidden></p>
@@ -163,16 +219,73 @@
             <span class="panel-icon">{{ icon('activity') }}</span>
             <div>
               <h2>Gerar tráfego</h2>
-              <p class="muted">Envie um lote de solicitações pela mesma fila do painel.</p>
+              <p class="muted">Teste a fila com até 10.000 solicitações e 50 envios simultâneos.</p>
             </div>
           </div>
         </div>
         <form id="lab-form">
-          <div class="pair"><div><label for="lab-size">Tamanho do lote</label><select id="lab-size"><option value="3">3 solicitações</option><option value="6" selected>6 solicitações</option><option value="12">12 solicitações</option></select></div>
-          <div><label for="lab-profile">Perfil de tráfego</label><select id="lab-profile" aria-describedby="lab-preview"><option value="misto">Misto</option><option value="normal">Normal</option><option value="lento">Lento</option><option value="falha">Falha controlada</option><option value="transitoria">Falha transitória</option><option value="permanente">Falha permanente</option></select></div></div>
+          <div class="pair traffic-settings">
+            <div>
+              <label for="lab-size">Tamanho do lote</label>
+              <select id="lab-size">
+                <option value="3">3 solicitações</option>
+                <option value="6" selected>6 solicitações</option>
+                <option value="12">12 solicitações</option>
+                <option value="50">50 solicitações</option>
+                <option value="100">100 solicitações</option>
+                <option value="500">500 solicitações</option>
+                <option value="1000">1.000 solicitações</option>
+                <option value="5000">5.000 solicitações</option>
+                <option value="10000">10.000 solicitações</option>
+                <option value="custom">Personalizado</option>
+              </select>
+            </div>
+            <div>
+              <label for="lab-concurrency">Envios simultâneos</label>
+              <select id="lab-concurrency" aria-describedby="load-preview">
+                <option value="auto" selected>Automático</option>
+                <option value="1">1 por vez</option>
+                <option value="5">Até 5 por vez</option>
+                <option value="10">Até 10 por vez</option>
+                <option value="20">Até 20 por vez</option>
+                <option value="50">Até 50 por vez</option>
+              </select>
+            </div>
+            <div id="custom-size-field" hidden>
+              <label for="lab-custom-size">Quantidade (1 a 10.000)</label>
+              <input id="lab-custom-size" type="number" inputmode="numeric" min="1" max="10000" step="1" value="1000" required disabled>
+            </div>
+            <div>
+              <label for="lab-profile">Perfil de tráfego</label>
+              <select id="lab-profile" aria-describedby="lab-preview">
+                <option value="misto">Misto</option>
+                <option value="normal">Normal</option>
+                <option value="lento">Lento</option>
+                <option value="falha">Falha controlada</option>
+                <option value="transitoria">Falha transitória</option>
+                <option value="permanente">Falha permanente</option>
+              </select>
+            </div>
+          </div>
           <p class="hint" id="lab-preview">O perfil misto alterna solicitações normais, lentas e com falha.</p>
-          <div class="lab-controls"><button class="primary" id="run-batch" type="submit">Iniciar lote {{ icon('arrow') }}</button><button class="ghost" id="stop-batch" type="button" hidden>Interromper lote</button></div>
-          <div class="progress-block" id="progress-block" hidden><label for="batch-progress">Envio do lote</label><progress id="batch-progress" value="0" max="6"></progress></div>
+          <div class="load-preview" aria-live="polite">
+            {{ icon('activity') }}
+            <div>
+              <strong id="load-preview"></strong>
+              <p id="load-warning" hidden>O lote cria protocolos reais. Interromper o envio mantém os itens que já entraram na fila.</p>
+            </div>
+          </div>
+          <div class="lab-controls">
+            <button class="primary" id="run-batch" type="submit">Iniciar lote {{ icon('arrow') }}</button>
+            <button class="ghost" id="stop-batch" type="button" hidden>Interromper lote</button>
+          </div>
+          <div class="progress-block" id="progress-block" hidden>
+            <div class="batch-stats">
+              <label for="batch-progress">Confirmadas pela API <strong id="batch-count"></strong></label>
+              <span id="batch-rate"></span>
+            </div>
+            <progress id="batch-progress" value="0" max="6"></progress>
+          </div>
           <p id="batch-message" class="form-message" role="status" hidden></p>
         </form>
       </section>
@@ -183,14 +296,56 @@
             <h2>O que observar</h2>
           </div>
         </div>
-        <dl><div><dt><i class="signal done"></i>Normal</dt><dd>Compare o volume criado com o volume concluído no período.</dd></div>
+        <dl><div><dt><i class="signal queued"></i>Teste de carga</dt><dd>Comece com 100 solicitações e 5 envios simultâneos. Aumente o volume e compare o ritmo de entrada com o crescimento da fila.</dd></div>
+        <div><dt><i class="signal done"></i>Normal</dt><dd>Compare o volume criado com o volume concluído no período.</dd></div>
         <div><dt><i class="signal processing"></i>Lento</dt><dd>Acompanhe o tempo de processamento e o acúmulo na fila.</dd></div>
         <div><dt><i class="signal dead-letter"></i>Retentativas e DLQ</dt><dd>Compare os cenários de falha transitória e permanente. Abra o protocolo para ver as tentativas e o rastreamento.</dd></div></dl>
       </aside>
     </section>
   </main>
+  <dialog id="create-dialog" aria-labelledby="create-title">
+    <div class="dialog-head">
+      <h2 id="create-title">Nova solicitação</h2>
+      <button class="close" id="close-create" type="button" aria-label="Fechar formulário">{{ icon('close') }}</button>
+    </div>
+    <form id="create-form">
+      <fieldset>
+        <legend>Categoria</legend>
+        <div class="categories">
+          <label><input type="radio" name="category" value="acesso" checked><span>{{ icon('key') }}Acesso</span></label>
+          <label><input type="radio" name="category" value="cadastro"><span>{{ icon('user') }}Cadastro</span></label>
+          <label><input type="radio" name="category" value="faturamento"><span>{{ icon('receipt') }}Faturamento</span></label>
+        </div>
+      </fieldset>
+      <label for="scenario">Cenário de processamento</label>
+      <select name="scenario" id="scenario" aria-describedby="scenario-hint">
+        <option value="normal">Normal</option>
+        <option value="lento">Lento</option>
+        <option value="falha">Falha controlada</option>
+        <option value="transitoria">Falha transitória</option>
+        <option value="permanente">Falha permanente</option>
+      </select>
+      <div class="scenario-note">{{ icon('info') }}<p id="scenario-hint" class="hint">O worker processa a solicitação no tempo habitual.</p></div>
+      <p id="create-message" class="form-message" role="status" hidden></p>
+      <div class="form-actions">
+        <button type="button" class="ghost" id="cancel-create">Cancelar</button>
+        <button class="primary" id="create-submit" type="submit">{{ icon('plus') }}Criar solicitação</button>
+      </div>
+    </form>
+  </dialog>
+  <div class="toast" id="created" hidden>
+    {{ icon('complete') }}{{ icon('alert') }}<span id="created-text" role="status"></span>
+    <button id="dismiss-created" class="icon-button" type="button" aria-label="Fechar confirmação">{{ icon('close') }}</button>
+  </div>
+  <template id="icon-acesso">{{ icon('key') }}</template>
+  <template id="icon-cadastro">{{ icon('user') }}</template>
+  <template id="icon-faturamento">{{ icon('receipt') }}</template>
+  <template id="icon-detail">{{ icon('chevron') }}</template>
   <dialog id="detail" aria-labelledby="detail-title">
-    <div class="dialog-head"><div><p class="crumb">Histórico da solicitação</p><h2 id="detail-title">Detalhes</h2></div><button class="close" id="close-detail" type="button" aria-label="Fechar detalhes">{{ icon('close') }}</button></div>
+    <div class="dialog-head">
+      <div><p class="muted">Histórico da solicitação</p><h2 id="detail-title">Detalhes</h2></div>
+      <button class="close" id="close-detail" type="button" aria-label="Fechar detalhes">{{ icon('close') }}</button>
+    </div>
     <div id="detail-body" aria-busy="false"></div>
     <p id="detail-message" class="form-message" role="status" hidden></p>
     <button type="button" class="primary" id="retry" hidden>Reprocessar solicitação {{ icon('refresh') }}</button>

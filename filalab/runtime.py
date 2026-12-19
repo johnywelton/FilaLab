@@ -14,6 +14,19 @@ from .web import create_app
 from .worker import Worker
 
 
+HTTP_THREADS = 8
+DEFAULT_WORKERS = 5
+MAX_WORKERS = 50
+
+
+def worker_count_from_env(env):
+    value = env.get("FILALAB_WORKERS", str(DEFAULT_WORKERS)).strip()
+    count = int(value) if value.isdecimal() and len(value) <= len(str(MAX_WORKERS)) else 0
+    if not 1 <= count <= MAX_WORKERS:
+        raise RuntimeError(f"FILALAB_WORKERS deve ser um inteiro entre 1 e {MAX_WORKERS}.")
+    return count
+
+
 def mongo_settings(env):
     secret_path = env.get("MONGODB_URI_FILE")
     if secret_path:
@@ -32,12 +45,12 @@ def mongo_settings(env):
 
 
 class Runtime:
-    """Um worker de fila e um amostrador por processo da aplicação."""
-    def __init__(self, client, database, telemetry):
+    """Consumidores da fila com um único monitor e cliente MongoDB por processo."""
+    def __init__(self, client, database, telemetry, *, worker_count=DEFAULT_WORKERS):
         self.client = client
         self.telemetry = telemetry
         self.store = Store(client[database], telemetry)
-        self.worker = Worker(self.store, telemetry)
+        self.worker = Worker(self.store, telemetry, concurrency=worker_count)
         self.initialized = threading.Event()
         self.available = threading.Event()
         self.draining = threading.Event()
@@ -47,7 +60,7 @@ class Runtime:
         self.closed = False
 
     def start(self):
-        self.telemetry.event("info", "app.started")
+        self.telemetry.event("info", "app.started", worker_count=self.worker.concurrency)
         self.monitor.start()
 
     def unavailable_diagnostic(self):
@@ -80,6 +93,7 @@ class Runtime:
         last_up = None
         outage_start = None
         slo_failed = False
+        presence_failed = False
         while not self.draining.is_set():
             failure = self._check_mongodb()
             if self.draining.is_set():
@@ -87,6 +101,8 @@ class Runtime:
             up = failure is None
             if up and not self.initialized.is_set():
                 self.worker.start()
+                if self.draining.is_set():
+                    break
                 self.initialized.set()
             with self._availability_lock:
                 self._mongo_failure = failure
@@ -107,6 +123,15 @@ class Runtime:
                     outage_start = None
                 self.telemetry.event("info", "mongodb.ready", **fields)
             if up:
+                # Falhas na publicação dos indicadores não bloqueiam o processamento.
+                try:
+                    self.store.presence.publish(self.worker.snapshot())
+                    presence_failed = False
+                except PyMongoError as exc:
+                    if not presence_failed:
+                        self.telemetry.event("warning", "worker.snapshot_failed", dependency="mongodb",
+                                             reason=mongo_failure_reason(exc), error_type=type(exc).__name__)
+                    presence_failed = True
                 # Uma falha de medição do SLO não deve bloquear a API da fila.
                 try:
                     self.telemetry.observe_slo(self.store.slo_snapshot())
@@ -135,21 +160,29 @@ class Runtime:
         self.telemetry.event("info", "app.stopping")
         self.monitor.join(timeout=6)
         self.worker.stop(timeout=5)
+        try:
+            self.store.presence.remove()
+        except PyMongoError:
+            # A expiração da amostra também cobre queda do banco no desligamento.
+            pass
         self.client.close()
         self.telemetry.close()
 
 
 def make_app():
+    worker_count = worker_count_from_env(os.environ)
     uri, database = mongo_settings(os.environ)
+    # Uma conexão por consumidor, por thread HTTP e para o monitor.
+    pool_size = max(20, worker_count + HTTP_THREADS + 1)
     try:
-        client = MongoClient(uri, connect=False, appname="filalab", maxPoolSize=20,
+        client = MongoClient(uri, connect=False, appname="filalab", maxPoolSize=pool_size,
                              serverSelectionTimeoutMS=1500, connectTimeoutMS=1500,
                              socketTimeoutMS=3000, waitQueueTimeoutMS=1500, timeoutMS=4000)
     except (PyMongoError, TypeError, ValueError):
         # Configurações podem conter usuário/senha. Não propagar a mensagem do driver.
         raise RuntimeError("O driver rejeitou a configuração de conexão com o MongoDB.") from None
     telemetry = Telemetry()
-    runtime = Runtime(client, database, telemetry)
+    runtime = Runtime(client, database, telemetry, worker_count=worker_count)
     app = create_app(runtime.store, telemetry, runtime.draining, runtime.available,
                      unavailable_diagnostic=runtime.unavailable_diagnostic)
     app.extensions["filalab"] = runtime

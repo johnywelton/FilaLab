@@ -24,55 +24,85 @@ def _work_profile(job):
 
 
 class Worker:
-    def __init__(self, store, telemetry):
+    """Um grupo de consumidores com sinal de encerramento compartilhado."""
+    def __init__(self, store, telemetry, *, concurrency=1):
         self.store = store
         self.telemetry = telemetry
+        self.concurrency = concurrency
         self._stopping = Event()
         self._lock = Lock()
-        self._thread = None
+        self._threads = []
+        self._busy = {index: Event() for index in range(1, concurrency + 1)}
+        for index, busy in self._busy.items():
+            self.telemetry.register_worker(index, busy.is_set)
+
+    def snapshot(self):
+        with self._lock:
+            active = sum(thread.is_alive() for thread in self._threads)
+            busy = sum(flag.is_set() for flag in self._busy.values())
+            return {"active": active, "busy": busy, "configured": self.concurrency}
 
     def start(self):
         with self._lock:
-            if self._thread and self._thread.is_alive():
+            if self._threads:
                 return
-            self._stopping.clear()
-            self._thread = Thread(target=self._run, name="filalab-worker", daemon=True)
-            self._thread.start()
+            for index in range(1, self.concurrency + 1):
+                # O sinal de desligamento pode chegar durante a inicialização.
+                if self._stopping.is_set():
+                    break
+                thread = Thread(target=self._run, args=(index,), name=f"filalab-worker-{index}", daemon=True)
+                self.telemetry.track_worker(index, thread.is_alive)
+                try:
+                    thread.start()
+                except RuntimeError:
+                    self.request_stop()
+                    raise
+                self._threads.append(thread)
 
     def request_stop(self):
         self._stopping.set()
 
     def stop(self, timeout=5):
+        self.request_stop()
+        deadline = monotonic() + timeout
         with self._lock:
-            self.request_stop()
-            thread = self._thread
-        if thread:
-            thread.join(timeout)
-        return thread is None or not thread.is_alive()
+            threads = tuple(self._threads)
+        for thread in threads:
+            thread.join(max(0, deadline - monotonic()))
+        return all(not thread.is_alive() for thread in threads)
 
-    def run_once(self):
+    def run_once(self, worker_id=1):
         if self._stopping.is_set():
             return False
+        busy = self._busy[worker_id]
         job = self.store.claim()
         if job is None:
             return False
-        with process_ticket(self.telemetry, job) as span:
-            seconds, outcome = PROFILES[_work_profile(job)]
-            start = monotonic()
-            if self._stopping.wait(seconds):
-                self.store.release(job)
-                return False
-            committed = self.store.finish(job, outcome, monotonic() - start)
-            if span is not None and committed:
-                span.set_attribute("filalab.outcome", outcome)
-        return True
+        with self._lock:
+            busy.set()
+        try:
+            with process_ticket(self.telemetry, job) as span:
+                seconds, outcome = PROFILES[_work_profile(job)]
+                start = monotonic()
+                if self._stopping.wait(seconds):
+                    self.store.release(job)
+                    return False
+                elapsed = monotonic() - start
+                if self.store.finish(job, outcome, elapsed):
+                    self.telemetry.worker_finished(worker_id, outcome, elapsed)
+                    if span is not None:
+                        span.set_attribute("filalab.outcome", outcome)
+            return True
+        finally:
+            with self._lock:
+                busy.clear()
 
-    def _run(self):
+    def _run(self, worker_id=1):
         error_event = None
         delay = 0.5
         while not self._stopping.is_set():
             try:
-                worked = self.run_once()
+                worked = self.run_once(worker_id)
             except PyMongoError as exc:
                 event = "worker.mongo_unavailable"
                 fields = {"dependency": "mongodb", "reason": mongo_failure_reason(exc),

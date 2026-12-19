@@ -1,7 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="none">
-  <rect width="40" height="40" rx="11" fill="#5944D3"/>
-  <g stroke="white" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round">
-    <path d="m8.5 15.5 11.5-6 11.5 6-11.5 6z" fill="#ADA2FF"/>
-    <path d="m8.5 21 11.5 6 11.5-6m-23 5.5 11.5 6 11.5-6"/>
-  </g>
+  <defs>
+    <linearGradient id="blue" x1="0" x2=".95" y2=".7">
+      <stop stop-color="#589bff"/>
+      <stop offset="1" stop-color="#3747ee"/>
+    </linearGradient>
+  </defs>
+  <path d="m2 27 18 9 18-9" stroke="#394bde" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="m2 20 18 9 18-9" stroke="#627cff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M2 10.5 18 2.6q2-1 4 0L38 10.5q3.5 1.8 0 3.6L22 22q-2 1-4 0L2 14.1q-3.5-1.8 0-3.6" fill="url(#blue)"/>
+  <path d="m13 12 7-3.5 7 3.5-7 3.5z" fill="#fff"/>
 </svg>

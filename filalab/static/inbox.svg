@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 130" width="180" height="130" fill="none">
+  <defs>
+    <radialGradient id="ground">
+      <stop stop-color="#4954bb" stop-opacity=".26"/>
+      <stop offset=".55" stop-color="#7262d7" stop-opacity=".12"/>
+      <stop offset="1" stop-color="#8179dc" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="base" x1="40" y1="92" x2="142" y2="103" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#708ef7"/>
+      <stop offset=".45" stop-color="#527bf3"/>
+      <stop offset=".8" stop-color="#485acb"/>
+      <stop offset="1" stop-color="#7770df"/>
+    </linearGradient>
+    <linearGradient id="well" x1="94" y1="62" x2="87" y2="92" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#514bb4"/>
+      <stop offset=".5" stop-color="#6c6fda"/>
+      <stop offset="1" stop-color="#b2b7ff"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="64" y1="61" x2="126" y2="90" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ece8ff"/>
+      <stop offset=".44" stop-color="#b3bafd"/>
+      <stop offset="1" stop-color="#93a6ff"/>
+    </linearGradient>
+    <linearGradient id="face" x1="45" y1="78" x2="110" y2="117" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#a3b8ff"/>
+      <stop offset=".42" stop-color="#7b99fa"/>
+      <stop offset="1" stop-color="#516fdd"/>
+    </linearGradient>
+    <linearGradient id="side" x1="114" y1="106" x2="145" y2="86" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#465bc9"/>
+      <stop offset=".65" stop-color="#6272df"/>
+      <stop offset="1" stop-color="#8e8aee"/>
+    </linearGradient>
+    <linearGradient id="paper" x1="14" y1="0" x2="35" y2="55" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#fff"/>
+      <stop offset=".5" stop-color="#f8faff"/>
+      <stop offset="1" stop-color="#d3dcff"/>
+    </linearGradient>
+    <linearGradient id="fold" x1="46" y1="1" x2="52" y2="13" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#f5f1ff"/>
+      <stop offset=".75" stop-color="#d4d4ff"/>
+      <stop offset="1" stop-color="#b7bfee"/>
+    </linearGradient>
+    <radialGradient id="inset">
+      <stop stop-color="#353d91" stop-opacity=".5"/>
+      <stop offset="1" stop-color="#454796" stop-opacity="0"/>
+    </radialGradient>
+    <path id="sheet" d="M5 0H42.6Q44.4 0 45.8 1.3l7.6 7.3q1.5 1.5 1.5 3.4v33a4 4 0 0 1-4 4H5a5 5 0 0 1-5-5V5a5 5 0 0 1 5-5Z"/>
+  </defs>
+
+  <ellipse cx="91" cy="109" rx="59" ry="11" fill="url(#ground)"/>
+  <path d="m39.5 80 18.6-19.8q2.2-2.4 5.9-2l72.4 7.5q4.4.5 5.1 4.4l1.8 17.1q.4 3.8-2.4 6.3L116 114q-3.3 2.8-7.4 2l-64.7-11.8q-4.6-.8-5.1-5.3l-1.4-13.7q-.3-3 2.1-5.2Z" fill="url(#base)"/>
+  <path d="M40.1 80.3 58.4 61q2.1-2.1 5.7-1.8l71.6 7.5q3.4.4 4.5 2.7l-28.9 26.5Z" fill="url(#rim)"/>
+  <path d="m45.5 80.9 15-15.9q1.4-1.5 4.4-1.2l66.3 6.8-22.9 20.9Z" fill="url(#well)"/>
+  <path d="m60.5 65.4 2.4 11.7 55.4 5.8 12.9-12.3-66.3-6.8q-2.9-.4-4.4 1.6Z" fill="#5454bc" opacity=".56"/>
+  <path d="m62.9 77.1 55.3 5.8" stroke="#b5b5ff" opacity=".55" stroke-width=".85"/>
+  <ellipse cx="93" cy="80.5" rx="25" ry="4.6" fill="url(#inset)" transform="rotate(6 93 80.5)"/>
+
+  <g transform="matrix(.97 -.146 .09 .97 64 22)">
+    <use href="#sheet" transform="translate(.3 1.6)" fill="#9ba9df" stroke="#909ed6" stroke-width="1.1"/>
+    <use href="#sheet" fill="url(#paper)" stroke="#c5cdef" stroke-width="1.1"/>
+    <path d="m43.8 1 .6 6.8q.3 3.3 3.8 3.5l6.3.4Z" fill="url(#fold)"/>
+    <path d="m44.4 7.8q.3 3.3 3.8 3.5l5.9.4" stroke="#c2c8ed" stroke-width=".85"/>
+    <path d="M7 1.3h31" stroke="#fff" stroke-width="1.4" stroke-linecap="round"/>
+    <rect x="9" y="9" width="17" height="3.8" rx="1.9" fill="#878ce2"/>
+    <rect x="9" y="22" width="35.5" height="2.4" rx="1.2" fill="#b3bee7"/>
+    <rect x="9" y="28" width="27" height="2.4" rx="1.2" fill="#c3ccea"/>
+    <rect x="9" y="34" width="32" height="2.4" rx="1.2" fill="#c3ccea"/>
+  </g>
+
+  <path d="m111.6 91.6 25.7-22.7q2.4-2 4-.2l2 18.5q.4 3.7-2.5 6.2L116 114q-2.4 2-5.2 2.2Z" fill="url(#side)"/>
+  <path d="m38.8 79.6 18 2.7q2.2.3 3.1 2.1l2.2 4.8q.8 1.7 3 2l17.1 2.7q2.5.4 4-1.4l2.7-3.1q1.2-1.4 3.5-1.1l18.6 2.8q2.7.4 2.8 3.1l.9 18.1q.1 4.2-4.2 3.6l-66.7-12.1q-4.1-.8-4.5-4.8l-1.7-16.8q-.3-2.1 1.2-2.6Z" fill="url(#face)"/>
+  <path d="m39.6 80.6 17.1 2.5q1.8.3 2.6 1.8l2.2 4.7q1 2.1 3.5 2.5L82.3 95q3 .4 4.8-1.7l2.7-3.1q1-1.2 2.7-.9l18.5 2.8q1.7.2 1.9 2.1l.8 15.4" stroke="#d1dbff" stroke-opacity=".78" stroke-width="1.25" stroke-linecap="round"/>
+  <path d="m115 91.6 24-21.2" stroke="#c9cbff" stroke-opacity=".85" stroke-width="1.15" stroke-linecap="round"/>
+  <path d="m44.2 101.9 61.2 11" stroke="#9faff5" stroke-opacity=".7" stroke-width=".85" stroke-linecap="round"/>
+
+  <g fill="#ada8f3">
+    <path d="M137.8 28q.8 5.2 5.1 6.2-4.6 1.1-5.5 6.1-.6-5-5-6.2 4.6-1 5.4-6.1Z"/>
+    <path d="M41.1 46.5q.5 3.3 3.7 4-3.2.6-3.9 4.2-.6-3.5-3.7-4.2 3.3-.6 3.9-4Z"/>
+  </g>
+</svg>

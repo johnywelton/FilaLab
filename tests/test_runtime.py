@@ -1,4 +1,5 @@
 import io
+import json
 import math
 import os
 import threading
@@ -46,7 +47,71 @@ class SecretTests(unittest.TestCase):
         self.assertTrue(raised.exception.__suppress_context__)
 
 
+class WorkerConfigurationTests(unittest.TestCase):
+    def test_application_configures_the_queue_and_logs_the_count_per_instance(self):
+        for value, count, pool_size in [(None, 5, 20), ("1", 1, 20), (" 10 ", 10, 20), ("50", 50, 59)]:
+            env = {"MONGODB_URI": "mongodb://test/"}
+            if value is not None:
+                env["FILALAB_WORKERS"] = value
+            with self.subTest(value=value), patch.dict(os.environ, env, clear=True), \
+                 patch("filalab.runtime.MongoClient") as client, patch.object(Runtime, "_monitor"), \
+                 patch("filalab.runtime.atexit.register"), redirect_stdout(io.StringIO()) as logs:
+                runtime = make_app().extensions["filalab"]
+                try:
+                    self.assertEqual(runtime.worker.concurrency, count)
+                    self.assertEqual(client.call_args.kwargs["maxPoolSize"], pool_size)
+                    started = json.loads(logs.getvalue())
+                    self.assertEqual(started["event"], "app.started")
+                    self.assertEqual(started["worker_count"], count)
+                finally:
+                    runtime.close()
+
+    def test_invalid_worker_count_fails_before_connecting(self):
+        for value in ["", "0", "-1", "1.5", "51", "cinco", "1_0"]:
+            with self.subTest(value=value), patch.dict(os.environ, {"FILALAB_WORKERS": value}), \
+                 patch("filalab.runtime.MongoClient") as client:
+                with self.assertRaisesRegex(RuntimeError, "FILALAB_WORKERS"):
+                    make_app()
+                client.assert_not_called()
+
+
 class LifecycleTests(unittest.TestCase):
+    def test_five_default_consumers_work_in_parallel_on_the_same_store(self):
+        with patch("filalab.runtime.Store"):
+            runtime = Runtime(MagicMock(), "test", Mock())
+        store = runtime.store
+        store.ping.return_value = True
+        store.queue_snapshot.return_value = (5, 0)
+        store.slo_snapshot.return_value = None
+        tickets = iter([{"id": i, "scenario": "normal", "attempt": 1} for i in range(5)])
+        finished = threading.Barrier(6, timeout=3)
+        threads = set()
+        lock = threading.Lock()
+
+        def claim():
+            with lock:
+                return next(tickets, None)
+
+        def finish(job, outcome, seconds):
+            with lock:
+                threads.add(threading.current_thread().name)
+            # Nenhum consumidor pode pegar o próximo item antes dos outros quatro.
+            finished.wait()
+            return True
+
+        store.claim.side_effect = claim
+        store.finish.side_effect = finish
+        with patch.dict("filalab.worker.PROFILES", {"normal": (0, "concluida")}):
+            runtime.start()
+            self.addCleanup(runtime.close)
+            finished.wait()
+            runtime.close()
+        self.assertEqual(len(threads), 5)
+        self.assertCountEqual([c.args[0]["id"] for c in store.finish.call_args_list], range(5))
+        self.assertTrue(all(c.args[1] == "concluida" for c in store.finish.call_args_list))
+        runtime.telemetry.event.assert_any_call("info", "app.started", worker_count=5)
+        runtime.client.close.assert_called_once_with()
+
     def new_runtime(self):
         runtime = Runtime(MagicMock(), "test", Mock())
         runtime.store = Mock()
@@ -74,6 +139,28 @@ class LifecycleTests(unittest.TestCase):
         queue = runtime.telemetry.queue_snapshot.call_args_list
         self.assertTrue(all(math.isnan(v) for v in queue[0].args))
         self.assertEqual(queue[1:], [call(2, 0.75), call(2, 0.75)])
+
+    def test_worker_reporting_failure_does_not_block_readiness_or_recovery(self):
+        runtime = self.new_runtime()
+        runtime.store.ping.return_value = True
+        runtime.store.queue_snapshot.return_value = (10, 1)
+        snapshot = {"active": 5, "busy": 3, "configured": 5}
+        runtime.worker.snapshot.return_value = snapshot
+        publish = runtime.store.presence.publish
+        publish.side_effect = [OperationFailure("sem permissão"), OperationFailure("sem permissão"), None]
+        samples = []
+
+        def next_cycle(_timeout):
+            samples.append(runtime.unavailable_diagnostic())
+            if len(samples) == 3:
+                runtime.draining.set()
+
+        with patch.object(runtime.draining, "wait", side_effect=next_cycle):
+            runtime._monitor()
+        self.assertEqual(samples, [None, None, None])
+        self.assertEqual(publish.call_args_list, [call(snapshot)] * 3)
+        warnings = [c for c in runtime.telemetry.event.call_args_list if c.args[1] == "worker.snapshot_failed"]
+        self.assertEqual(len(warnings), 1)
 
     def test_slo_measurement_failure_keeps_queue_available(self):
         runtime = self.new_runtime()

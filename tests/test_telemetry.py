@@ -3,7 +3,8 @@ import json
 import socket
 import unittest
 from contextlib import redirect_stdout
-from unittest.mock import patch
+from threading import Barrier, Event, Lock
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from prometheus_client.parser import text_string_to_metric_families
@@ -13,6 +14,7 @@ from pymongo.errors import (
 )
 
 from filalab.telemetry import Telemetry, _GelfSender, mongo_failure_reason
+from filalab.worker import PROFILES, Worker
 
 
 class TelemetryTests(unittest.TestCase):
@@ -38,6 +40,72 @@ class TelemetryTests(unittest.TestCase):
         duration = self.samples("filalab_ticket_processing_duration_seconds_sum")
         self.assertAlmostEqual(sum(s.value for s in duration), 1.1)
         self.assertEqual(sum(s.value for s in self.samples("filalab_tickets_retried_total")), 1)
+
+    def test_worker_gauges_match_snapshot_while_idle_busy_and_stopped(self):
+        store = Mock()
+        worker = Worker(store, self.telemetry, concurrency=2)
+        ready = Barrier(3, timeout=3)
+        resume = Event()
+        jobs = iter([{"scenario": "normal", "attempt": 1}, None])
+        lock = Lock()
+
+        def claim():
+            with lock:
+                job = next(jobs, None)
+            if job is None:
+                ready.wait()
+                resume.wait(3)
+            return job
+
+        def finish(*args):
+            ready.wait()
+            resume.wait(3)
+            return True
+
+        def check(active, busy):
+            self.assertEqual(worker.snapshot(), {"configured": 2, "active": active, "busy": busy})
+            for metric, count in [("filalab_worker_active", active), ("filalab_worker_busy", busy)]:
+                samples = self.samples(metric)
+                self.assertEqual({s.labels["worker_id"] for s in samples}, {"1", "2"})
+                self.assertEqual(sum(s.value for s in samples), count)
+
+        check(0, 0)
+        store.claim.side_effect = claim
+        store.finish.side_effect = finish
+        with patch.dict(PROFILES, {"normal": (0, "concluida")}):
+            worker.start()
+            try:
+                ready.wait()
+                check(2, 1)
+                busy_id = next(s.labels["worker_id"] for s in self.samples("filalab_worker_busy") if s.value)
+            finally:
+                worker.request_stop()
+                resume.set()
+                self.assertTrue(worker.stop(timeout=2))
+        check(0, 0)
+        finished = [s.labels for s in self.samples("filalab_worker_attempts_total") if s.value]
+        self.assertEqual(finished, [{"worker_id": busy_id, "outcome": "concluida"}])
+
+    def test_worker_histogram_only_observes_committed_attempts(self):
+        store = Mock()
+        worker = Worker(store, self.telemetry, concurrency=2)
+        store.claim.return_value = {"scenario": "falha", "attempt": 1}
+        store.finish.side_effect = [True, False, AutoReconnect("simulado")]
+        with patch.dict(PROFILES, {"falha": (0, "falhou")}), \
+             patch("filalab.worker.monotonic", side_effect=[1, 1.5, 2, 3, 4, 5]):
+            worker.run_once(worker_id=2)
+            worker.run_once(worker_id=1)  # Reserva perdida.
+            with self.assertRaises(AutoReconnect):
+                worker.run_once(worker_id=2)
+        self.assertEqual(worker.snapshot()["busy"], 0)
+        self.assertTrue(all(s.value == 0 for s in self.samples("filalab_worker_busy")))
+        attempts = self.samples("filalab_worker_attempts_total")
+        self.assertEqual(len(attempts), 4)
+        self.assertEqual([(s.labels, s.value) for s in attempts if s.value],
+                         [({"worker_id": "2", "outcome": "falhou"}, 1)])
+        for suffix, expected in [("_count", 1), ("_sum", 0.5)]:
+            duration = self.samples("filalab_worker_processing_duration_seconds" + suffix)
+            self.assertEqual({s.labels["worker_id"]: s.value for s in duration}, {"1": 0, "2": expected})
 
     def test_database_failure_is_measured_and_propagated(self):
         with self.telemetry.db_operation("get"):

@@ -4,7 +4,7 @@ import os
 from gunicorn.app.base import BaseApplication
 from gunicorn.workers.gthread import ThreadWorker
 
-from .runtime import make_app
+from .runtime import HTTP_THREADS, make_app
 
 
 class AppWorker(ThreadWorker):
@@ -29,7 +29,7 @@ class Server(BaseApplication):
         self.cfg.set("bind", [f"0.0.0.0:{port}"])
         self.cfg.set("worker_class", "filalab.server.AppWorker")
         self.cfg.set("workers", 1)
-        self.cfg.set("threads", 8)
+        self.cfg.set("threads", HTTP_THREADS)
         self.cfg.set("graceful_timeout", 30)
         self.cfg.set("worker_exit", _close_worker)
 

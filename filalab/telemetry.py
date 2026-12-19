@@ -30,7 +30,7 @@ OUTCOMES = ("concluida", "falhou")
 OPERATIONS = {
     "ensure_indexes", "ping", "create", "get", "retry", "list_recent",
     "summary", "queue_snapshot", "claim", "recover", "finish", "release",
-    "slo_snapshot", "incident_status", "incident_start", "incident_cancel",
+    "slo_snapshot", "worker_heartbeat", "worker_snapshot", "incident_status", "incident_start", "incident_cancel",
 }
 METHODS = {"GET", "POST", "HEAD", "OPTIONS", "PUT", "PATCH", "DELETE"}
 ROUTES = {
@@ -44,7 +44,7 @@ EVENTS = {
     "mongodb.unavailable", "mongodb.ready", "ticket.created", "ticket.retried",
     "ticket.claimed", "ticket.recovered", "ticket.completed", "ticket.failed",
     "worker.mongo_unavailable", "worker.mongo_recovered", "worker.lease_lost",
-    "worker.internal_error", "ticket.retry_scheduled", "ticket.dead_lettered",
+    "worker.internal_error", "worker.snapshot_failed", "ticket.retry_scheduled", "ticket.dead_lettered",
     "lab.incident.started", "lab.incident.cancelled", "slo.sample_failed",
 }
 LEVELS = {"debug": 7, "info": 6, "warning": 4, "error": 3, "critical": 2}
@@ -57,6 +57,7 @@ FIELD_ENUMS = {
     "incident_kind": {"mongo_lento", "worker_pausado"},
 }
 FIELD_CODES = {"request_id", "ticket_id", "worker_id", "reason", "code", "error_type", "incident_id"}
+FIELD_INTEGERS = {"attempt", "status_code", "duration_seconds", "retry_delay_seconds", "worker_count"}
 TOKEN = re.compile(r"[A-Za-z0-9_.-]{1,100}\Z")
 LATENCY_BUCKETS = (.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30)
 
@@ -161,7 +162,7 @@ def _log_fields(fields):
             clean[name] = _bounded(value, FIELD_ENUMS[name])
         elif name in FIELD_CODES and isinstance(value, str) and TOKEN.fullmatch(value):
             clean[name] = value
-        elif name in {"attempt", "status_code", "duration_seconds", "retry_delay_seconds"} and type(value) is int:
+        elif name in FIELD_INTEGERS and type(value) is int:
             clean[name] = value
         elif name in {"duration_ms", "elapsed_ms"} and type(value) in (int, float):
             if math.isfinite(value) and value >= 0:
@@ -295,6 +296,22 @@ class Telemetry:
             "filalab_ticket_processing_duration_seconds", "Execution time of a completed attempt.",
             ["category", "outcome"], buckets=LATENCY_BUCKETS, **register,
         )
+        self.worker_active = Gauge(
+            "filalab_worker_active", "Whether the queue consumer thread is running.",
+            ["worker_id"], **register,
+        )
+        self.worker_busy = Gauge(
+            "filalab_worker_busy", "Whether the consumer is handling a claimed ticket.",
+            ["worker_id"], **register,
+        )
+        self.worker_attempts = Counter(
+            "filalab_worker_attempts_total", "Processing attempts committed by this queue consumer.",
+            ["worker_id", "outcome"], **register,
+        )
+        self.worker_duration = Histogram(
+            "filalab_worker_processing_duration_seconds", "Execution time of committed attempts by consumer.",
+            ["worker_id"], buckets=LATENCY_BUCKETS, **register,
+        )
         self.retries = Counter(
             "filalab_tickets_retried_total", "Failed tickets returned to the queue.",
             ["category"], **register,
@@ -372,6 +389,21 @@ class Telemetry:
         labels = (_bounded(category, CATEGORIES), _bounded(outcome, OUTCOMES))
         self.completed_tickets.labels(*labels).inc()
         self.processing_time.labels(*labels).observe(seconds)
+
+    def register_worker(self, worker_id, is_busy):
+        # Slots fixos por processo, inclusive os que ainda não receberam trabalho.
+        self.worker_active.labels(worker_id)
+        self.worker_busy.labels(worker_id).set_function(is_busy)
+        for outcome in OUTCOMES:
+            self.worker_attempts.labels(worker_id, outcome)
+        self.worker_duration.labels(worker_id)
+
+    def track_worker(self, worker_id, is_alive):
+        self.worker_active.labels(worker_id).set_function(is_alive)
+
+    def worker_finished(self, worker_id, outcome, seconds):
+        self.worker_attempts.labels(worker_id, _bounded(outcome, OUTCOMES)).inc()
+        self.worker_duration.labels(worker_id).observe(seconds)
 
     def retried(self, category):
         self.retries.labels(_bounded(category, CATEGORIES)).inc()
